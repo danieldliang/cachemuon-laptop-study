@@ -1,0 +1,14 @@
+{
+  "name": "smoke_gram_bf16",
+  "method": "gram",
+  "steps": 20,
+  "schedule_steps": 30520,
+  "seed": 42,
+  "microbatch": 32,
+  "eval_every": 10,
+  "checkpoint_every": 10,
+  "data_dir": "data/openwebtext",
+  "data_fingerprint": "22c35c4404eca2575ffec7f09fa24331ec0c5c0e32d940c648a8bd9fb08dd7be",
+  "study_root": "runs/h100",
+  "run_dir": "runs/h100/smoke_gram_bf16"
+}

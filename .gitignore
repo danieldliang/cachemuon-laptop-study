@@ -13,9 +13,5 @@ __pycache__/
 *.log
 *.lock
 *.owner.json
-data/input.txt
 data/openwebtext/
-data/tiktoken-cache/
-plots/generated/
 work/
-manifest.json
