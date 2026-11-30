@@ -1,0 +1,67 @@
+{
+  "rows": [
+    {
+      "mode": "naive",
+      "gamma": -1.0,
+      "median_ms": 96.65580000728369,
+      "min_ms": 89.09301001112908,
+      "max_ms": 97.92736999224871,
+      "measured_probes": 600,
+      "measured_hits": 0,
+      "host_gate_waits": 600
+    },
+    {
+      "mode": "async_eager",
+      "gamma": -1.0,
+      "median_ms": 84.47537999600172,
+      "min_ms": 76.35246000718325,
+      "max_ms": 95.47037000302225,
+      "measured_probes": 600,
+      "measured_hits": 0,
+      "host_gate_waits": 50
+    },
+    {
+      "mode": "async_native",
+      "gamma": -1.0,
+      "median_ms": 78.96734999958426,
+      "min_ms": 73.79626999609172,
+      "max_ms": 96.42213999759406,
+      "measured_probes": 600,
+      "measured_hits": 0,
+      "host_gate_waits": 50
+    },
+    {
+      "mode": "naive",
+      "gamma": 5.0,
+      "median_ms": 33.29551999922842,
+      "min_ms": 31.627379986457527,
+      "max_ms": 39.492479991167784,
+      "measured_probes": 600,
+      "measured_hits": 600,
+      "host_gate_waits": 600
+    },
+    {
+      "mode": "async_eager",
+      "gamma": 5.0,
+      "median_ms": 22.176690003834665,
+      "min_ms": 21.091890009120107,
+      "max_ms": 25.902640004642308,
+      "measured_probes": 600,
+      "measured_hits": 600,
+      "host_gate_waits": 50
+    },
+    {
+      "mode": "async_native",
+      "gamma": 5.0,
+      "median_ms": 19.722840003669262,
+      "min_ms": 18.214849987998605,
+      "max_ms": 20.842629997059703,
+      "measured_probes": 600,
+      "measured_hits": 600,
+      "host_gate_waits": 50
+    }
+  ],
+  "protocol": "12 GPT-2-shape matrices, frozen gradients, 3 warmup +10 measured steps, 5 randomized trials",
+  "precision": "FP32 square / fused BF16 rectangular",
+  "device": "NVIDIA GeForce RTX 4070 Laptop GPU"
+}

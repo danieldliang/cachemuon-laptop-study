@@ -1,0 +1,10 @@
+{
+  "passed": true,
+  "exact_optimizer_resume": true,
+  "incomplete_temp_ignored": true,
+  "corrupt_latest_falls_back_to_previous": true,
+  "wrong_identity_rejected": true,
+  "best_validation_model_selected": true,
+  "corrupt_best_falls_back_to_full_state": true,
+  "evidence_directory": "[local path omitted]"
+}

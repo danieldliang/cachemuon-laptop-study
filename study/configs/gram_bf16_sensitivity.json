@@ -1,0 +1,19 @@
+{
+  "name": "gram_bf16_sensitivity",
+  "method": "gram",
+  "precision": "bf16",
+  "backend": "naive",
+  "gamma": 5,
+  "steps": 3052,
+  "schedule_steps": 30520,
+  "seed": 42,
+  "microbatch": 4,
+  "eval_every": 100,
+  "checkpoint_every": 50,
+  "data_dir": "data/openwebtext",
+  "data_fingerprint": "b58cbf64873a5d2fee18197d90213816216792b6d95dc647acfb4eb159dbee3a",
+  "run_dir": "study/runs/gram_bf16_sensitivity",
+  "study_root": "study",
+  "native_probe": true,
+  "execution_provider": "native"
+}

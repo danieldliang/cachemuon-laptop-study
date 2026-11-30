@@ -1,0 +1,15 @@
+{
+  "state": "paused",
+  "pid": 504,
+  "attempt": "504-1793570145",
+  "step": 10282,
+  "target_steps": 30520,
+  "tokens": 336920576,
+  "process_created": 134380437373980218,
+  "target_tokens": 1000079360,
+  "time": 1793570207.367338,
+  "microbatch": 4,
+  "precision": "mixed",
+  "backend": "naive",
+  "last_val_loss": 3.770437002182007
+}

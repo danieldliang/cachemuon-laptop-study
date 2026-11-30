@@ -1,0 +1,59 @@
+{
+  "passed": true,
+  "precision": "FP32 square Gram, fused BF16 rectangular Gram",
+  "cases": [
+    {
+      "shape": [
+        768,
+        768
+      ],
+      "precision": "torch.float32",
+      "relative_error": 0.00011038179218303412
+    },
+    {
+      "shape": [
+        2304,
+        768
+      ],
+      "precision": "torch.bfloat16",
+      "relative_error": 0.010493406094610691
+    },
+    {
+      "shape": [
+        3072,
+        768
+      ],
+      "precision": "torch.bfloat16",
+      "relative_error": 0.009421411901712418
+    },
+    {
+      "shape": [
+        768,
+        3072
+      ],
+      "precision": "torch.bfloat16",
+      "relative_error": 0.009392156265676022
+    },
+    {
+      "gamma": -1.0,
+      "updates_close": true,
+      "hits_equal": true,
+      "naive_waits": 24,
+      "async_waits": 4
+    },
+    {
+      "gamma": 1000000.0,
+      "updates_close": true,
+      "hits_equal": true,
+      "naive_waits": 24,
+      "async_waits": 4
+    },
+    {
+      "gamma": 5.0,
+      "updates_close": true,
+      "hits_equal": true,
+      "naive_waits": 24,
+      "async_waits": 4
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "passed": true,
+  "step": 3,
+  "model_weights_bitwise_equal": true,
+  "optimizer_counters_equal": true,
+  "context_length": 1024,
+  "effective_batch": 32
+}

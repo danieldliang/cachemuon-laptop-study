@@ -1,0 +1,42 @@
+{
+  "passed": true,
+  "dtype": "float64 reference / float32 optimizer",
+  "cases": [
+    {
+      "shape": [
+        8,
+        8
+      ],
+      "gram_vs_standard_relative_error": 1.270657769964808e-14,
+      "cached_transform_relative_error": 4.2715681304869926e-16
+    },
+    {
+      "shape": [
+        8,
+        24
+      ],
+      "gram_vs_standard_relative_error": 2.7694221336926547e-15,
+      "cached_transform_relative_error": 2.01037633145822e-16
+    },
+    {
+      "shape": [
+        24,
+        8
+      ],
+      "gram_vs_standard_relative_error": 3.0064956644426937e-15,
+      "cached_transform_relative_error": 1.9963396235901937e-16
+    },
+    {
+      "shape": [
+        16,
+        64
+      ],
+      "gram_vs_standard_relative_error": 4.211005148613819e-15,
+      "cached_transform_relative_error": 2.9462796323591654e-16
+    }
+  ],
+  "forced_refresh_optimizer_bitwise_equal": true,
+  "full_size_fp32_cache_transform_relative_error": 1.0141834536625538e-06,
+  "torch": "2.7.1+cu118",
+  "gpu": "NVIDIA GeForce RTX 4070 Laptop GPU"
+}

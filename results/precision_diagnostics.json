@@ -1,0 +1,56 @@
+{
+  "seed": 991,
+  "device": "NVIDIA GeForce RTX 4070 Laptop GPU",
+  "forced_refresh_bf16_bitwise_equal": true,
+  "cases": [
+    {
+      "shape": [
+        768,
+        768
+      ],
+      "fresh_bf16_vs_fp32_relative_error": 0.921255350112915,
+      "bf16_transform_reconstruction_relative_error": 0.010687853209674358,
+      "direct_ns_bf16_vs_fp32_relative_error": 0.018362263217568398,
+      "restart_before_3_bf16_vs_fp32_relative_error": 0.7461870312690735,
+      "bf16_cached_reconstruction_residual": 4.25,
+      "finite": true
+    },
+    {
+      "shape": [
+        2304,
+        768
+      ],
+      "fresh_bf16_vs_fp32_relative_error": 0.031057991087436676,
+      "bf16_transform_reconstruction_relative_error": 0.0038554957136511803,
+      "direct_ns_bf16_vs_fp32_relative_error": 0.022344108670949936,
+      "restart_before_3_bf16_vs_fp32_relative_error": 0.027483005076646805,
+      "bf16_cached_reconstruction_residual": 0.1943359375,
+      "finite": true
+    },
+    {
+      "shape": [
+        3072,
+        768
+      ],
+      "fresh_bf16_vs_fp32_relative_error": 0.028413401916623116,
+      "bf16_transform_reconstruction_relative_error": 0.0032536080107092857,
+      "direct_ns_bf16_vs_fp32_relative_error": 0.021223017945885658,
+      "restart_before_3_bf16_vs_fp32_relative_error": 0.02672751247882843,
+      "bf16_cached_reconstruction_residual": 0.19140625,
+      "finite": true
+    },
+    {
+      "shape": [
+        768,
+        3072
+      ],
+      "fresh_bf16_vs_fp32_relative_error": 0.028564495965838432,
+      "bf16_transform_reconstruction_relative_error": 0.0032545761205255985,
+      "direct_ns_bf16_vs_fp32_relative_error": 0.021069832146167755,
+      "restart_before_3_bf16_vs_fp32_relative_error": 0.027657389640808105,
+      "bf16_cached_reconstruction_residual": 0.19140625,
+      "finite": true
+    }
+  ],
+  "note": "Random matrices; diagnostic only, not training-gradient statistics."
+}

@@ -1,0 +1,41 @@
+{
+  "correctness_passed": true,
+  "host_gate_waits_eliminated": true,
+  "always_computes_fresh_branch": true,
+  "rows": [
+    {
+      "mode": "naive",
+      "gamma": -1.0,
+      "median_ms": 87.40683000069112,
+      "min_ms": 84.49246000964195,
+      "max_ms": 93.76652999781072,
+      "host_gate_waits": 600
+    },
+    {
+      "mode": "speculative",
+      "gamma": -1.0,
+      "median_ms": 91.70930001419038,
+      "min_ms": 89.28598999045789,
+      "max_ms": 95.52908998448402,
+      "host_gate_waits": 0
+    },
+    {
+      "mode": "naive",
+      "gamma": 5.0,
+      "median_ms": 28.48616000264883,
+      "min_ms": 26.87279002275318,
+      "max_ms": 31.622240017168224,
+      "host_gate_waits": 600
+    },
+    {
+      "mode": "speculative",
+      "gamma": 5.0,
+      "median_ms": 97.67436999827623,
+      "min_ms": 92.72553001064807,
+      "max_ms": 116.39016999397427,
+      "host_gate_waits": 0
+    }
+  ],
+  "selected_for_full_training": false,
+  "interpretation": "Removes gate wait by speculative arithmetic; does not implement a work-skipping conditional CUDA graph."
+}

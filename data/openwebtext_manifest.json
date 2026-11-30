@@ -1,0 +1,22 @@
+{
+  "repo": "alexkstern/owt-gpt2bpe-9B",
+  "revision": "83e92a4ee6b760eba605a1410b2b373fab89883a",
+  "source_tokens": 9015870208,
+  "seed": 20261031,
+  "target_steps": 30520,
+  "effective_batch": 32,
+  "sequence_length": 1024,
+  "block_tokens": 32769,
+  "blocks": 30528,
+  "rounds": 954,
+  "train_sample_bytes": 2000744064,
+  "sampling": "32 independent uniform source blocks/round; permuted nonoverlapping windows",
+  "source_train_lfs_sha256": "7f2939befd4c531c191bd087e5e30dac19ef814459005aa13073374007544af9",
+  "fingerprint": "b58cbf64873a5d2fee18197d90213816216792b6d95dc647acfb4eb159dbee3a",
+  "validation_tokens": 1000000,
+  "validation_sha256": "cd7eb8b2821a14b18f47ffeda0bb4ed86f58d063bb9a96cacbd027e82a4ea862",
+  "source_blocks_sha256": "9a5201bfa6b964bde40c5304087f617f5e65f1cf5f0c4cead839189372618e3a",
+  "permutations_sha256": "3901c4aa00ea1e8ac1dce5330b1cbeea229b519795ca2c9a297e72fef8ebc7d8",
+  "complete": true,
+  "completed_chunks": 30528
+}

@@ -1,0 +1,37 @@
+{
+  "Standard Muon": {
+    "wall_ms_mean": 270.85006148036985,
+    "wall_ms_sd": 21.580855577123916,
+    "validation_loss_mean": 6.460429986317952,
+    "hit_rate_mean": 0.0,
+    "orth_flop_savings_mean": -0.2500348593905668
+  },
+  "PolarExpMuon": {
+    "wall_ms_mean": 251.91353370383797,
+    "wall_ms_sd": 21.981796371796378,
+    "validation_loss_mean": 6.462321440378825,
+    "hit_rate_mean": 0.0,
+    "orth_flop_savings_mean": -0.2500348593905668
+  },
+  "GramMuon": {
+    "wall_ms_mean": 374.0720644463888,
+    "wall_ms_sd": 97.78869900952279,
+    "validation_loss_mean": 6.481979688008626,
+    "hit_rate_mean": 0.0,
+    "orth_flop_savings_mean": 0.0
+  },
+  "CacheMuon g=2": {
+    "wall_ms_mean": 433.07183074282,
+    "wall_ms_sd": 23.525627501944545,
+    "validation_loss_mean": 6.481979688008626,
+    "hit_rate_mean": 0.0,
+    "orth_flop_savings_mean": -0.24766119661448016
+  },
+  "CacheMuon g=5": {
+    "wall_ms_mean": 357.5620718533173,
+    "wall_ms_sd": 55.92982899862756,
+    "validation_loss_mean": 6.6171919504801435,
+    "hit_rate_mean": 0.001473063973063973,
+    "orth_flop_savings_mean": -0.246012372796537
+  }
+}

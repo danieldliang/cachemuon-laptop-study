@@ -1,0 +1,88 @@
+{
+  "snapshot_date": "2026-11-03",
+  "description": "Measured observations for the humanized mid-term report; study paused.",
+  "sources": [
+    {
+      "path": "results/bf16_standard_g2_s17.json",
+      "sha256": "4d6d72dc3cb4f112516922cdacd771dfeca8a7ecabe73bf1eaf1688b20026c20"
+    },
+    {
+      "path": "results/bf16_standard_g2_s29.json",
+      "sha256": "e5b9376790e892459b42d68a60c3c673cda41ba723b31c0966d015439b67a3a9"
+    },
+    {
+      "path": "results/bf16_standard_g2_s43.json",
+      "sha256": "c8bd2e683eca1cf8b1bf8a687bf0c06e567bdc846651d2e2f3626c801f852bab"
+    },
+    {
+      "path": "results/bf16_polar_g2_s17.json",
+      "sha256": "20074690b8f39255feaddccd1dfea888eae6df18b12193f6e093bd73486f598b"
+    },
+    {
+      "path": "results/bf16_polar_g2_s29.json",
+      "sha256": "162fdb44ffca2b6ead708aad3e1238962677f391c47c1a6bd9eedef74d82c84d"
+    },
+    {
+      "path": "results/bf16_polar_g2_s43.json",
+      "sha256": "2990e208df757a4e84516f21dbfff7ec194684b22af52b06966c3c41472a016d"
+    },
+    {
+      "path": "results/bf16_gram_g2_s17.json",
+      "sha256": "dfabe3d9835b7fc92997368e9fd302713b8b24eb2863feba0f00c68535a29b5f"
+    },
+    {
+      "path": "results/bf16_gram_g2_s29.json",
+      "sha256": "5e6a5f1b3af4cbd805df0eef850f07593b62fd649c7d33760e77a30e56e8f383"
+    },
+    {
+      "path": "results/bf16_gram_g2_s43.json",
+      "sha256": "7000b32578debad1c370ffc15031123e20b58061d5e03b1afcf93ba70da61634"
+    },
+    {
+      "path": "results/bf16_cache_g2_s17.json",
+      "sha256": "9a131c26f9f01016dea3a5dd52d804e53e7ce1a20993ae9100c08357a86cd2cc"
+    },
+    {
+      "path": "results/bf16_cache_g2_s29.json",
+      "sha256": "8420f077d1aaf7554f1581348d890a66815120c94d463ad312c77e93d947f59c"
+    },
+    {
+      "path": "results/bf16_cache_g2_s43.json",
+      "sha256": "b5f9f193c5f93060dc13685e70e9c6e627b797de0c0c32a2744e489a7e77ba96"
+    },
+    {
+      "path": "results/bf16_cache_g5_s17.json",
+      "sha256": "80b011d49aef51e067d55fc06f5111bd4633d7d394b204633c49c0ba7046f66d"
+    },
+    {
+      "path": "results/bf16_cache_g5_s29.json",
+      "sha256": "3ba99402ef8f356ca76654895c85b891d789a102ac776cff4f8e29885bbcd0fe"
+    },
+    {
+      "path": "results/bf16_cache_g5_s43.json",
+      "sha256": "0bb038a48bcc07542a1b13f32f86562d67d5789d1b9457fc96c57a763a1b65d1"
+    },
+    {
+      "path": "study/runs/gram_mixed/validation.json",
+      "sha256": "34c3e63369f09832bae6e0068fc0997fdea17e7479c05903cab543e85fd51fbf"
+    }
+  ],
+  "csv_sha256": {
+    "openwebtext_validation.csv": "19717326268b258d5da1be23860b00da464aeeb90f177d31d7c2e65795de4511",
+    "pilot_validation.csv": "27a26e7ef4e9d1f3ced6d32209cdc79fdd424c3d8ad7f423475447998eef0108"
+  },
+  "pilot_seeds": [
+    17,
+    29,
+    43
+  ],
+  "pilot_steps": [
+    0,
+    50,
+    100
+  ],
+  "openwebtext_last_validation_step": 10200,
+  "openwebtext_last_validation_tokens": 334233600,
+  "paused_checkpoint_step": 10282,
+  "paused_checkpoint_tokens": 336920576
+}

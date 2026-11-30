@@ -1,0 +1,8 @@
+{
+  "gpu_trace": false,
+  "path": "results/async_cuda_trace.json",
+  "events": 240,
+  "native_probe": true,
+  "cuda_activity_events": 0,
+  "limitation": "CUPTI initialization failed on this driver/runtime; trace contains CPU activity only"
+}
