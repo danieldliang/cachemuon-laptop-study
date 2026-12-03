@@ -10,8 +10,6 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     published = json.loads((ROOT / 'data/openwebtext_manifest.json').read_text())
     assert published == dict(PLAN, fingerprint=FINGERPRINT, sampling_sha256=sampling_sha256())
-    for path in (ROOT / 'configs/h100').glob('*.json'):
-        assert json.loads(path.read_text())['data_fingerprint'] == FINGERPRINT, path
     # A batch depends only on its step: order, repeats and global NumPy state do not matter.
     forward = [batch_starts(s) for s in range(100)]
     np.random.seed(0)

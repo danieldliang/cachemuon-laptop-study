@@ -11,7 +11,4 @@ __pycache__/
 *.npy
 *.tmp
 *.log
-*.lock
-*.owner.json
 data/openwebtext/
-work/

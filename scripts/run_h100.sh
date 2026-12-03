@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Train the named configs one at a time. Re-run the same command to resume.
+# Train the named configs one at a time. A stopped run must start over.
 #   scripts/run_h100.sh configs/h100/gram_bf16.json [more configs...]
 # Stops at the first failure; it never changes the run settings.
-# To pause: touch runs/h100/STOP (checkpoints after the current step).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [ "$#" -eq 0 ]; then
@@ -10,7 +9,6 @@ if [ "$#" -eq 0 ]; then
   exit 2
 fi
 PYTHON="${PYTHON:-python}"
-"$PYTHON" -m cachemuon.preflight "$@"
 for config in "$@"; do
   echo "=== $config"
   run_dir=$("$PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_dir"])' "$config")

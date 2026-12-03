@@ -2,9 +2,10 @@
 
 Each training batch is 32 independent, uniformly random, contiguous windows
 from the full token stream. A batch depends only on DATA_SEED and the step, so
-both runs get the same batches and a resumed run continues exactly.
+both runs get the same batches, and a run started from a snapshot can match them.
 """
 import hashlib, json
+from pathlib import Path
 import numpy as np
 
 REPO = 'alexkstern/owt-gpt2bpe-9B'
@@ -23,6 +24,12 @@ PLAN = dict(repo=REPO, revision=REVISION, files=FILES, seed=DATA_SEED, batch=BAT
             sequence_length=SEQUENCE, validation_tokens=VAL_TOKENS,
             sampling='independent uniform windows with replacement; default_rng([seed, step])')
 FINGERPRINT = hashlib.sha256(json.dumps(PLAN, sort_keys=True).encode()).hexdigest()
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with Path(path).open('rb') as f:
+        for chunk in iter(lambda: f.read(8 * 1024 * 1024), b''): digest.update(chunk)
+    return digest.hexdigest()
 
 def batch_starts(step, tokens=TRAIN_TOKENS):
     """Start of each window. Targets need one extra token, so start + 1024 < tokens."""
