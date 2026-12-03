@@ -4,6 +4,18 @@ Two GPT-2 Small (124M) runs on OpenWebText, each with 30,520 steps of 32 × 1,02
 
 Authors: Aiden Zhang and Daniel Liang. The earlier RTX 4070 laptop study, including its code, results and midterm report, is at commit [`6ee15f5`](https://github.com/danieldliang/cachemuon-laptop-study/tree/6ee15f5).
 
+## VerifierFarm SFT and GRPO on one H100
+
+The handoff trains GPT-2 Small on verifier-accepted demonstrations, then compares AdamW, GramMuon, CacheMuon and tiled CacheMuon from the same SFT checkpoint. The default is 480 SFT updates followed by 400 GRPO updates per optimizer for each of three rollout seeds. [Setup, launch and restart instructions](handoff/verifierfarm/START_HERE.md)
+
+## Tiled interpolation on a cache miss
+
+Select `method="cache_tiled"` in the optimizer or trainer configuration. The defaults are `tile_rows=128`, `tile_blend=0.5`, and `gamma=5`.
+
+For a rectangular matrix, orient the momentum so that it has at most as many rows as columns. Let `C` be the usual cached update and `E = C Cᵀ − I`. A passing whole-matrix residual accepts `C` directly. On a miss, rank contiguous row tiles by the sum of squared entries in the corresponding rows of `E`, including columns outside the tile. Run Gram Newton–Schulz on the current momentum for the highest-error tile. Interpolate its update with the cached rows using the configured blend, and accept it only if the full matrix now passes the original residual threshold. Otherwise run the usual full solve and refresh the cache. A successful tile repair applies for one step. The next step probes the last full transform again. Square matrices follow the original square solver.
+
+Replacing a tile can change only the corresponding rows and columns of the Gram error. If the remaining error already exceeds the threshold, a lower bound skips the local solve and goes directly to a full refresh. The logs distinguish direct hits (`hit`), accepted repairs (`interpolated`) and full refreshes after a failed check (`miss`). The async implementation batches the initial checks and waits on each attempted repair. Use measured optimizer time to judge whether the extra work pays off.
+
 ## The two runs
 
 Muon updates the 48 attention and MLP matrices. AdamW updates the remaining parameters (embeddings and layer norms).

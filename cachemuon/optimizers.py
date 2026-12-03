@@ -4,6 +4,9 @@ import torch
 import gram_newton_schulz.gram_newton_schulz as package   # uses private parts: keep the version pinned
 
 DTYPE = torch.bfloat16
+# Keep the original backend by default. The GRPO pilot selects the package's
+# PyTorch CUDA backend on devices unsupported by its specialized GEMM kernels.
+USE_CUSTOM_KERNELS = True
 
 # The package hard-codes torch.float16 and has no precision option. Replace torch
 # in its solver module only, so that its float16 means DTYPE. These are the only
@@ -35,7 +38,7 @@ def get_solver(use_kernels):
 def newton_schulz(m):
     """Normalizes m, casts it to BF16 and orthogonalizes it."""
     saved_qs.clear()
-    return get_solver(m.is_cuda)(m)
+    return get_solver(m.is_cuda and USE_CUSTOM_KERNELS)(m)
 
 def last_transform():
     """The full Q from the last newton_schulz call, which must be on a wide matrix."""
@@ -63,6 +66,23 @@ def check(q, m):
 COMPILE = True
 compiled_check = torch.compile(check, dynamic=False)
 
+def check_with_tiles(q, m, tile_rows):
+    """Rank row tiles by their contribution to the full squared Gram error."""
+    candidate = q @ normalize(m)
+    rows = candidate.shape[0]
+    error = (candidate @ candidate.T).float() - torch.eye(rows, device=m.device)
+    row_error = error.square().sum(dim=1)
+    padded = torch.nn.functional.pad(row_error, (0, (-rows) % tile_rows))
+    tile_energy = padded.reshape(-1, tile_rows).sum(dim=1)
+    highest, worst = tile_energy.max(dim=0)
+    # Replacing tile T changes only rows and columns T in the Gram error.
+    # Removing both strips subtracts at most twice the energy in T's rows.
+    floor = ((tile_energy.sum() - 2 * highest).clamp_min(0) / rows).sqrt()
+    return candidate, torch.stack((error.norm() / math.sqrt(rows), worst.float(), floor))
+
+compiled_tile_check = torch.compile(check_with_tiles, dynamic=False)
+compiled_residual = torch.compile(residual, dynamic=False)
+
 # On CUDA, use the one-kernel residual in residual.cu instead (not compiled).
 # Off by default: run tests.test_residual_kernel on the GPU to see if it is faster.
 RESIDUAL_KERNEL = False
@@ -89,10 +109,17 @@ class Muon(torch.optim.Optimizer):
     at each check, like the H100 runs from 8566e59. Both give the same updates.
     """
     def __init__(self, params, method, gamma=5., lr=1e-3, momentum=.95, weight_decay=1e-4,
-                 async_gate=True):
-        if method not in ('gram', 'cache'): raise ValueError(f'Unknown method: {method}')
+                 async_gate=True, tile_rows=128, tile_blend=.5):
+        if method not in ('gram', 'cache', 'cache_tiled'): raise ValueError(f'Unknown method: {method}')
+        if not isinstance(tile_rows, int) or isinstance(tile_rows, bool) or tile_rows < 1:
+            raise ValueError('tile_rows must be a positive integer')
+        if not 0 < tile_blend <= 1:
+            raise ValueError('tile_blend must be in (0, 1]')
         super().__init__(params, dict(lr=lr, momentum=momentum, weight_decay=weight_decay))
         self.method, self.gamma, self.async_gate = method, gamma, async_gate
+        self.tile_rows, self.tile_blend = tile_rows, tile_blend
+        self.tile_log = {}      # attempted repairs, keyed by parameter, for this step
+        self.tile_skips = 0
         self.timers = {}   # CUDA start and end events for each matrix
         self.log = []      # (parameter, result, residual) for each matrix in the last step
         self.r_host = None      # pinned buffer for residuals
@@ -104,10 +131,40 @@ class Muon(torch.optim.Optimizer):
         for state in self.state.values():
             if 'cache' in state: state['cache'] = state['cache'].to(DTYPE)
 
+    def _probe(self, m, state):
+        if self.method == 'cache_tiled':
+            fn = compiled_tile_check if COMPILE and m.is_cuda else check_with_tiles
+            return fn(state['cache'], m, min(self.tile_rows, m.shape[0]))
+        return cache_candidate(m, state)
+
+    def _gated_update(self, p, m, candidate, probe):
+        value, tile, floor = probe if self.method == 'cache_tiled' else (probe, None, 0.)
+        if value <= self.gamma:
+            return candidate, 'hit', value
+        repairable = tile is not None and m.shape[0] > self.tile_rows and math.isfinite(value)
+        # Allow a margin for FP32 summation near the decision boundary.
+        if repairable and floor > self.gamma + 1e-4 * max(1., value):
+            self.tile_skips += 1
+        elif repairable:
+            start = int(tile) * self.tile_rows
+            stop = min(start + self.tile_rows, m.shape[0])
+            local = newton_schulz(m[start:stop])
+            # This candidate is private to this step. Keep the last full Q intact.
+            blended = torch.lerp(candidate[start:stop].float(), local.float(), self.tile_blend)
+            candidate[start:stop].copy_(blended)
+            fn = compiled_residual if COMPILE and m.is_cuda else residual
+            after = fn(candidate).item()
+            self.tile_log[p] = dict(start=start, stop=stop, before=value, after=after)
+            if math.isfinite(after) and after <= self.gamma:
+                return candidate, 'interpolated', value
+        return solve_and_cache(m, self.state[p]), 'miss', value
+
     @torch.no_grad()
     def step(self):
         if not self.async_gate: return self.step_sync()
         self.log = []
+        self.tile_log = {}
+        self.tile_skips = 0
         cached, other = [], []
 
         # Phase 1: momentum and weight decay for all; queue residual checks
@@ -124,9 +181,9 @@ class Muon(torch.optim.Optimizer):
                 rows, cols = p.shape
                 t = rows > cols
                 m = state['momentum'].T if t else state['momentum']
-                if rows != cols and self.method == 'cache' and 'cache' in state:
+                if rows != cols and self.method != 'gram' and 'cache' in state:
                     if p.is_cuda: self.timers[p][0].record()
-                    cand, r = cache_candidate(m, state)
+                    cand, r = self._probe(m, state)
                     if p.is_cuda: self.timers[p][1].record()
                     cached.append((p, group, m, t, cand, r))
                 else:
@@ -135,8 +192,8 @@ class Muon(torch.optim.Optimizer):
         if cached:
             r_dev = torch.stack([c[5] for c in cached])
             if r_dev.is_cuda:
-                if self.r_host is None or self.r_host.numel() != len(cached):
-                    self.r_host = torch.empty(len(cached), pin_memory=True)
+                if self.r_host is None or self.r_host.shape != r_dev.shape:
+                    self.r_host = torch.empty(r_dev.shape, pin_memory=True)
                 if self.r_ready is None: self.r_ready = torch.cuda.Event()
                 self.r_host.copy_(r_dev, non_blocking=True)
                 self.r_ready.record()
@@ -162,12 +219,11 @@ class Muon(torch.optim.Optimizer):
             if self.r_ready is not None and self.r_host.device.type == 'cpu':
                 self.r_ready.synchronize()
             for (p, group, m, t, cand, _), v in zip(cached, self.r_host.tolist()):
-                hit = v <= self.gamma                # NaN counts as a miss
                 if p.is_cuda: self.timers[p][2].record()
-                out = cand if hit else solve_and_cache(m, self.state[p])
+                out, result, value = self._gated_update(p, m, cand, v)
                 if p.is_cuda: self.timers[p][3].record()
                 p.add_(out.T if t else out, alpha=-group['lr'])
-                self.log.append((p, 'hit' if hit else 'miss', v, True))
+                self.log.append((p, result, value, True))
 
         # Back to parameter order, which matrix_metrics.jsonl and matrices.json use
         order = {p: i for i, p in enumerate(p for g in self.param_groups for p in g['params'])}
@@ -177,6 +233,8 @@ class Muon(torch.optim.Optimizer):
     def step_sync(self):
         """No async gate: one matrix at a time, waiting for each residual."""
         self.log = []
+        self.tile_log = {}
+        self.tile_skips = 0
         for group in self.param_groups:
             for p in group['params']:
                 state = self.state[p]
@@ -191,16 +249,14 @@ class Muon(torch.optim.Optimizer):
                 t = rows > cols
                 m = state['momentum'].T if t else state['momentum']
                 value, checked = None, False
-                if rows != cols and self.method == 'cache' and 'cache' in state:
+                if rows != cols and self.method != 'gram' and 'cache' in state:
                     if p.is_cuda: self.timers[p][0].record()
-                    cand, r = cache_candidate(m, state)
+                    cand, r = self._probe(m, state)
                     if p.is_cuda: self.timers[p][1].record()
-                    value, checked = r.item(), True     # waits for the GPU
-                    hit = value <= self.gamma           # NaN counts as a miss
+                    probe, checked = r.tolist(), True
                 if p.is_cuda: self.timers[p][2].record()
                 if checked:
-                    out = cand if hit else solve_and_cache(m, state)
-                    result = 'hit' if hit else 'miss'
+                    out, result, value = self._gated_update(p, m, cand, probe)
                 elif rows == cols:
                     out, result = newton_schulz(m), 'standard'
                 elif self.method == 'gram':
@@ -225,4 +281,6 @@ class Muon(torch.optim.Optimizer):
                 ms = events[2].elapsed_time(events[3])
                 if checked: ms += events[0].elapsed_time(events[1])
             rows.append(dict(shape=list(p.shape), result=result, residual=value, ms=ms))
+            if self.method == 'cache_tiled':
+                rows[-1]['tile_repair'] = self.tile_log.get(p)
         return rows

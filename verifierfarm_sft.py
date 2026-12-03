@@ -1,0 +1,173 @@
+"""Full-parameter GPT-2 Small SFT on verifier-accepted answers before GRPO."""
+import argparse
+from collections import Counter
+import json
+from pathlib import Path
+import random
+import sys
+
+import torch
+import torch.nn.functional as F
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+from verifierfarm_grpo import SEED, corrected, pack, sha, stratified, write
+from verifierfarm_state import check_design, restore_log, save_snapshot
+
+
+UPSTREAM_SHA = "248dfc3911869ec493c76e65bf2fcf7f615828b0254c12b473182f0f81d3a707"
+SFT_SEED = 92817
+BATCH = 16
+EPOCHS = 3
+
+
+def answer_loss(model, examples, eos):
+    prefixes, answers = zip(*examples)
+    ids, selected = pack(prefixes, answers, eos)
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        hidden = model.transformer(input_ids=ids[:, :-1], use_cache=False).last_hidden_state
+        logits = model.lm_head(hidden[selected])
+    targets = ids[:, 1:][selected]
+    return F.cross_entropy(logits.float(), targets), targets.numel()
+
+
+@torch.no_grad()
+def validation_nll(model, examples, eos):
+    model.eval()
+    total_loss = 0.
+    total_tokens = 0
+    for i in range(0, len(examples), BATCH):
+        loss, n = answer_loss(model, examples[i:i+BATCH], eos)
+        total_loss += loss.item() * n
+        total_tokens += n
+    return total_loss / total_tokens
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    for name in ("repo", "panels", "model", "out"):
+        p.add_argument("--" + name, type=Path, required=True)
+    p.add_argument("--epochs", type=int, default=EPOCHS)
+    p.add_argument("--batch-size", type=int, default=BATCH)
+    p.add_argument("--per-family", type=int, default=320)
+    p.add_argument("--seed", type=int, default=SFT_SEED)
+    p.add_argument("--resume", action="store_true", help="Resume from the last completed epoch.")
+    args = p.parse_args()
+    if min(args.epochs, args.batch_size, args.per_family) < 1:
+        p.error("epochs, batch size and examples per family must be positive")
+    sys.path.insert(0, str(args.repo))
+    from experiments.rl_posttraining_proxy_research.verifier_farm import ALL_FAMILIES, VerifierInstance
+    from tasks.verifier_farm import VerifierFarmTask
+    if sha(args.model / "model.safetensors") != UPSTREAM_SHA:
+        raise ValueError("Unexpected GPT-2 upstream weight digest")
+    source = args.repo / "experiments/rl_posttraining_proxy_research/protocol_v0/train.jsonl"
+    training = VerifierFarmTask(source, shuffle_seed=None)
+    discovery = VerifierFarmTask(args.panels / "discovery.jsonl", shuffle_seed=None)
+    confirmation = VerifierFarmTask(args.panels / "confirmation.jsonl", shuffle_seed=None)
+    rl = stratified(training.rows, 16, SEED)
+    reserved = rl + discovery.rows + confirmation.rows
+    reserved_texts = {r["prompt"] for r in reserved}
+    reserved_ids = {r["instance_id"] for r in reserved}
+    pool = [r for r in training.rows if r["prompt"] not in reserved_texts and r["instance_id"] not in reserved_ids]
+    rows = stratified(pool, args.per_family, args.seed)
+    for key in ("prompt", "instance_id"):
+        assert len({r[key] for r in rows}) == len(rows)
+    tok = AutoTokenizer.from_pretrained(args.model, local_files_only=True)
+    eos = tok.eos_token_id
+
+    def encode(row):
+        row = corrected(row)
+        instance = VerifierInstance(**row)
+        family = ALL_FAMILIES[instance.family]
+        solution = family.reference_solution(instance)
+        if not solution or not family.gold(instance, solution).passed:
+            raise ValueError(f"Invalid reference for {instance.instance_id}")
+        prefix = [eos] + tok.encode("Question:\n" + row["prompt"] + "\nAnswer:\n", add_special_tokens=False)
+        return prefix, tok.encode(solution, add_special_tokens=False) + [eos]
+
+    train = [encode(r) for r in rows]
+    dev = [encode(r) for r in discovery.rows]
+    args.out.mkdir(parents=True, exist_ok=args.resume)
+    design = dict(epochs=args.epochs, batch_size=args.batch_size, per_family=args.per_family, seed=args.seed,
+                  train_sha256=sha(source), discovery_sha256=sha(args.panels/"discovery.jsonl"),
+                  confirmation_sha256=sha(args.panels/"confirmation.jsonl"), upstream_sha256=UPSTREAM_SHA,
+                  torch=str(torch.__version__), gpu=torch.cuda.get_device_name(), runner_sha256=sha(Path(__file__)))
+    check_design(args.out/"sft-design.json", design)
+    if (args.out/"sft.json").exists():
+        completed = json.loads((args.out/"sft.json").read_text())
+        if sha(args.out/"model.safetensors") != completed["checkpoint_sha256"]:
+            raise ValueError("Completed SFT checkpoint digest mismatch")
+        print("Verified completed SFT checkpoint", flush=True)
+        return
+    torch.manual_seed(args.seed)
+    model, info = AutoModelForCausalLM.from_pretrained(args.model, local_files_only=True,
+        use_safetensors=True, dtype=torch.float32, attn_implementation="eager", output_loading_info=True)
+    if info["missing_keys"] or info["mismatched_keys"] or info["error_msgs"]:
+        raise ValueError(f"Incomplete upstream weights: {info}")
+    model = model.cuda()
+    parameters = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    assert parameters == 124439808
+    assert max(len(p) + len(a) for p,a in train + dev) <= model.config.n_positions
+    baseline = validation_nll(model, dev, eos)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=5e-5, betas=(.9,.95), weight_decay=.01, fused=True)
+    batches_per_epoch = (len(train) + args.batch_size - 1) // args.batch_size
+    updates = batches_per_epoch * args.epochs
+    rng = random.Random(args.seed)
+    step = 0
+    epoch_start = 0
+    log_path = args.out/"training.jsonl"
+    resume_path = args.out/"sft-resume.pt"
+    log_length = 0
+    if resume_path.exists():
+        saved = torch.load(resume_path, map_location="cpu", weights_only=True)
+        model.load_state_dict(saved["model"])
+        optimizer.load_state_dict(saved["optimizer"])
+        rng.setstate(saved["shuffle_rng"])
+        torch.set_rng_state(saved["cpu_rng"])
+        torch.cuda.set_rng_state(saved["cuda_rng"])
+        epoch_start, step, log_length = saved["epoch"], saved["step"], saved["log_length"]
+        del saved
+    restore_log(log_path, log_length)
+    print(f"Starting {updates} updates on {len(train)} verified demonstrations; discovery NLL {baseline:.3f}", flush=True)
+    with log_path.open("a") as log:
+        for epoch in range(epoch_start, args.epochs):
+            order = list(range(len(train)))
+            rng.shuffle(order)
+            model.train()
+            for i in range(0, len(order), args.batch_size):
+                step += 1
+                lr = 5e-5 * min(step / min(10, updates), 1.) * (1. - .8 * max(step-10, 0) / max(1, updates-10))
+                optimizer.param_groups[0]["lr"] = lr
+                optimizer.zero_grad(set_to_none=True)
+                loss, nt = answer_loss(model, [train[j] for j in order[i:i+args.batch_size]], eos)
+                loss.backward()
+                norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1., error_if_nonfinite=True)
+                optimizer.step()
+                metrics = dict(step=step, epoch=epoch+1, learning_rate=lr, answer_tokens=nt,
+                               token_nll=loss.item(), gradient_norm=norm.item())
+                log.write(json.dumps(metrics, allow_nan=False) + "\n")
+                if step % 20 == 0:
+                    log.flush()
+                    print(f"SFT {step}/{updates}, batch NLL {loss.item():.3f}", flush=True)
+            if args.resume:
+                log.flush()
+                save_snapshot(resume_path, model=model.state_dict(), optimizer=optimizer.state_dict(),
+                              shuffle_rng=rng.getstate(), cpu_rng=torch.get_rng_state(),
+                              cuda_rng=torch.cuda.get_rng_state(), epoch=epoch+1, step=step,
+                              log_length=log_path.stat().st_size)
+    end = validation_nll(model, dev, eos)
+    assert step == updates
+    model.save_pretrained(args.out, safe_serialization=True)
+    tok.save_pretrained(args.out)
+    training_info = dict(upstream_sha256=UPSTREAM_SHA, checkpoint_sha256=sha(args.out / "model.safetensors"),
+        script_sha256=sha(Path(__file__)), train_sha256=sha(source), seed=args.seed,
+        sft_ids=[r["instance_id"] for r in rows], excluded_rl_ids=[r["instance_id"] for r in rl],
+        discovery_ids=[r["instance_id"] for r in discovery.rows], confirmation_ids=[r["instance_id"] for r in confirmation.rows],
+        family_counts=dict(Counter(r["family"] for r in rows)), corrected_sft_keys=sum(corrected(r)!=r for r in rows),
+        trainable_parameters=parameters, epochs=args.epochs, updates=step, batch_size=args.batch_size,
+        max_lr=5e-5, discovery_nll_before=baseline, discovery_nll_after=end)
+    write(args.out / "sft.json", training_info)
+    print(f"Saved final checkpoint, discovery NLL {baseline:.3f} -> {end:.3f}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
