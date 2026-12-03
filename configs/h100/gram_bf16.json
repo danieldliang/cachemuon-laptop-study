@@ -5,6 +5,7 @@
   "schedule_steps": 30520,
   "seed": 42,
   "eval_every": 100,
+  "snapshot_steps": [30520],
   "data_dir": "data/openwebtext",
   "run_dir": "runs/h100/gram_bf16"
 }

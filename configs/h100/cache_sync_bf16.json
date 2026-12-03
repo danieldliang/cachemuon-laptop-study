@@ -1,0 +1,13 @@
+{
+  "name": "cache_sync_bf16",
+  "method": "cache",
+  "gamma": 5,
+  "async_gate": false,
+  "steps": 30520,
+  "schedule_steps": 30520,
+  "seed": 42,
+  "eval_every": 100,
+  "snapshot_steps": [3000, 15000, 27500, 30520],
+  "data_dir": "data/openwebtext",
+  "run_dir": "runs/h100/cache_sync_bf16"
+}

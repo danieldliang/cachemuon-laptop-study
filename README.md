@@ -6,15 +6,7 @@ Authors: Aiden Zhang and Daniel Liang. The earlier RTX 4070 laptop study, includ
 
 ## VerifierFarm SFT and GRPO on one H100
 
-The handoff trains GPT-2 Small on verifier-accepted demonstrations, then compares AdamW, GramMuon, CacheMuon and tiled CacheMuon from the same SFT checkpoint. The default is 480 SFT updates followed by 400 GRPO updates per optimizer for each of three rollout seeds. [Setup, launch and restart instructions](handoff/verifierfarm/START_HERE.md)
-
-## Tiled interpolation on a cache miss
-
-Select `method="cache_tiled"` in the optimizer or trainer configuration. The defaults are `tile_rows=128`, `tile_blend=0.5`, and `gamma=5`.
-
-For a rectangular matrix, orient the momentum so that it has at most as many rows as columns. Let `C` be the usual cached update and `E = C Cᵀ − I`. A passing whole-matrix residual accepts `C` directly. On a miss, rank contiguous row tiles by the sum of squared entries in the corresponding rows of `E`, including columns outside the tile. Run Gram Newton–Schulz on the current momentum for the highest-error tile. Interpolate its update with the cached rows using the configured blend, and accept it only if the full matrix now passes the original residual threshold. Otherwise run the usual full solve and refresh the cache. A successful tile repair applies for one step. The next step probes the last full transform again. Square matrices follow the original square solver.
-
-Replacing a tile can change only the corresponding rows and columns of the Gram error. If the remaining error already exceeds the threshold, a lower bound skips the local solve and goes directly to a full refresh. The logs distinguish direct hits (`hit`), accepted repairs (`interpolated`) and full refreshes after a failed check (`miss`). The async implementation batches the initial checks and waits on each attempted repair. Use measured optimizer time to judge whether the extra work pays off.
+The handoff trains GPT-2 Small on verifier-accepted demonstrations, then compares AdamW, GramMuon and CacheMuon from the same SFT checkpoint. The default is 480 SFT updates followed by 500 GRPO updates per optimizer on one rollout seed. [Setup, launch and restart instructions](handoff/verifierfarm/START_HERE.md)
 
 ## The two runs
 
@@ -48,7 +40,7 @@ Both runs use:
 
 Run all commands from the repository root.
 
-> **This setup needs more storage than the laptop study.** The dataset is now about **18 GB on disk**, up from 2 GB. Have at least **30 GB of free disk space** before downloading it: 18 GB for data, about 4 GB for the snapshots, plus logs and some spare. Use a local SSD or NVMe drive if possible, because random reads can be slow on network storage. That would add to wall time, not `step_seconds`.
+> **This setup needs more storage than the laptop study.** The dataset is now about **18 GB on disk**, up from 2 GB. Have at least **40 GB of free disk space** before downloading it: 18 GB for data, about 12 GB for the nine snapshots across the three full runs, plus logs and some spare. Use a local SSD or NVMe drive if possible, because random reads can be slow on network storage. That would add to wall time, not `step_seconds`.
 >
 > **This does not require 18 GB more RAM, and GPU memory use does not change.** The file is memory-mapped, so only the parts being read are loaded. The operating system may use spare RAM to cache the file, and can free that memory when needed.
 
@@ -63,16 +55,16 @@ Run all commands from the repository root.
    python -m tests.test_optimizers
    ```
 
-4. **Run 20-step smoke tests for both methods.** Check step times in `metrics.jsonl` and peak memory in `summary.json` under each `runs/h100/smoke_*` directory:
+4. **Run the preflight.** It repeats step 3, runs a 20-step smoke test of GramMuon, CacheMuon and CacheMuon without the async gate, and stops with an error unless all three have the same step-0 validation loss and step-1 training loss. It also prints each full run's estimated time, from the step times after 10 warm-up steps, and peak memory. **Check that the total fits the allocation before continuing.**
 
    ```sh
-   scripts/run_h100.sh configs/h100/smoke_gram_bf16.json configs/h100/smoke_cache_bf16.json
+   scripts/preflight_h100.sh
    ```
 
-5. **Start the two full runs, one after the other:**
+5. **Start the three full runs, one after the other:**
 
    ```sh
-   scripts/run_h100.sh configs/h100/gram_bf16.json configs/h100/cache_bf16.json
+   scripts/run_h100.sh configs/h100/gram_bf16.json configs/h100/cache_bf16.json configs/h100/cache_sync_bf16.json
    ```
 
 The launcher runs the configs in order and stops at the first failure. **It does not check the GPU model, whether other jobs are using the GPU, or disk space, so check these first.** The trainer checks only the size of both data files. The download step verifies their SHA-256; run that command again to recheck them, for example after copying the data to another machine. Training never downloads data.
@@ -81,9 +73,9 @@ The launcher runs the configs in order and stops at the first failure. **It does
 
 ### Snapshots
 
-List the steps to save in a config's `snapshot_steps`. A snapshot is saved after that step's update, so step numbers must be between 1 and `steps`. **No other model weights are saved**, including the best or final ones, unless you list that step (30,520 for the final weights).
+List the steps to save in a config's `snapshot_steps`. A snapshot is saved after that step's update, so step numbers must be between 1 and `steps`. **No other model weights are saved**, including the best ones. The three full configs list step 30,520, so each saves its final weights.
 
-The full CacheMuon run saves snapshots at **steps 3,000, 15,000 and 27,500**, for example `runs/h100/cache_bf16/snapshots/step_003000.pt`. GramMuon and the smoke tests save none by default.
+Both full CacheMuon runs save snapshots at **steps 3,000, 15,000, 27,500 and 30,520**, for example `runs/h100/cache_bf16/snapshots/step_003000.pt`. GramMuon saves only step 30,520. The smoke tests save none.
 
 Each snapshot has the model weights, Muon state (momentum, **BF16 cached transforms**), AdamW state, step and config. It does not include hit or FLOP totals, so a later run starts those from zero. Batches depend only on the step, so this is enough for a later script to continue training from that point. Wall time includes saving them; `total_training_seconds` does not.
 
@@ -141,7 +133,8 @@ The console and `console.log` show progress every 10 steps, plus the total times
 | `cachemuon/data.py`, `data/openwebtext_manifest.json` | Random-window sampling and expected file and sampling hashes |
 | `cachemuon/prepare_openwebtext.py` | Dataset download and verification |
 | `scripts/run_h100.sh` | Launcher |
-| `configs/h100/` | Two full-run and three smoke-test configurations (`smoke_cache_sync_bf16` turns off the async gate) |
+| `scripts/preflight_h100.sh`, `scripts/preflight_check.py` | Tests, smoke runs, matching-start check and time estimate before the full runs |
+| `configs/h100/` | Three full-run and three smoke-test configurations (the `cache_sync` ones turn off the async gate) |
 | `tests/` | Data and optimizer tests |
 | `runs/` | Training output, created when a run starts |
 

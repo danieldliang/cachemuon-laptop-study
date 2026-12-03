@@ -6,7 +6,7 @@
   "schedule_steps": 30520,
   "seed": 42,
   "eval_every": 100,
-  "snapshot_steps": [3000, 15000, 27500],
+  "snapshot_steps": [3000, 15000, 27500, 30520],
   "data_dir": "data/openwebtext",
   "run_dir": "runs/h100/cache_bf16"
 }

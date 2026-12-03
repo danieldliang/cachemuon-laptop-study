@@ -81,16 +81,13 @@ def main():
         else:
             others.append(p)
     muon = Muon([p for _, p in matrices], cfg['method'], gamma=cfg.get('gamma', 5.), lr=MUON_LR,
-                async_gate=cfg.get('async_gate', True), tile_rows=cfg.get('tile_rows', 128),
-                tile_blend=cfg.get('tile_blend', .5))
+                async_gate=cfg.get('async_gate', True))
     adamw = torch.optim.AdamW(others, lr=ADAMW_LR, betas=(.9, .999), weight_decay=1e-4, fused=True)
     write_json(run_dir / 'matrices.json', [dict(matrix=i, name=name, shape=list(p.shape))
                                            for i, (name, p) in enumerate(matrices)])
 
     history, training_seconds = [], 0.
-    hits = probes = interpolations = 0
-    # The existing paper FLOP model covers only the original solver paths.
-    flops = None if cfg['method'] == 'cache_tiled' else 0
+    hits = probes = flops = 0
     def validate(step):
         loss = evaluate(model, val_tokens, val_starts)
         if not math.isfinite(loss): raise RuntimeError('Nonfinite validation loss')
@@ -131,13 +128,10 @@ def main():
             rows = muon.matrix_log()
             results = [r['result'] for r in rows]
             step_hits = results.count('hit')
-            step_interpolated = results.count('interpolated')
-            step_probes = step_hits + step_interpolated + results.count('miss')
-            interpolations += step_interpolated
+            step_probes = step_hits + results.count('miss')
             hits += step_hits
             probes += step_probes
-            if flops is not None:
-                flops += sum(costs(r['shape'])[r['result']] for r in rows)
+            flops += sum(costs(r['shape'])[r['result']] for r in rows)
             row = dict(
                 step=step, loss=loss, step_seconds=step_seconds,
                 muon_ms=opt_start.elapsed_time(muon_end),
@@ -148,9 +142,6 @@ def main():
                 hits=hits, probes=probes, flops=flops,
                 total_training_seconds=training_seconds,
                 total_wall_seconds=time.time() - start_time)
-            if cfg['method'] == 'cache_tiled':
-                row.update(step_interpolated=step_interpolated, interpolated=interpolations,
-                           tile_bound_skips=muon.tile_skips)
             metrics_log.write(json.dumps(row) + '\n')
             metrics_log.flush()
             # one list per field, in matrices.json order
@@ -173,8 +164,6 @@ def main():
         total_training_seconds=training_seconds, total_wall_seconds=time.time() - start_time,
         peak_allocated_gib=torch.cuda.max_memory_allocated() / 2**30,
         gpu=torch.cuda.get_device_name(), torch=torch.__version__, cuda=torch.version.cuda)
-    if cfg['method'] == 'cache_tiled':
-        summary['interpolated'] = interpolations
     write_json(run_dir / 'summary.json', summary)
     print(f'{cfg["name"]} complete: training={training_seconds / 3600:.3f}h '
           f'wall={summary["total_wall_seconds"] / 3600:.3f}h '

@@ -111,7 +111,7 @@ def evaluate(model, tok, rows, task, prefixes):
 
 
 def train_arm(arm, model, ref, tok, train, test, task, prefixes, out, rollout_seed,
-              tile_rows=128, tile_blend=.5, checkpoint_batches=0, eval_every=0, save_final=False):
+              checkpoint_batches=0, eval_every=0, save_final=False):
     matrices, other = [], []
     for name, p in model.named_parameters():
         if p.ndim == 2 and (".layers." in name or name.startswith("transformer.h.")):
@@ -120,9 +120,8 @@ def train_arm(arm, model, ref, tok, train, test, task, prefixes, out, rollout_se
             other.append(p)
     assert matrices and other
     mu = None if arm == "adamw" else optimizers.Muon(
-        matrices, {"gram":"gram", "cache_tiled":"cache_tiled"}.get(arm, "cache"), gamma=5., lr=MUON_LR,
-        momentum=.95, weight_decay=0., async_gate=arm != "cache_sync",
-        tile_rows=tile_rows, tile_blend=tile_blend)
+        matrices, "gram" if arm == "gram" else "cache", gamma=5., lr=MUON_LR,
+        momentum=.95, weight_decay=0., async_gate=arm != "cache_sync")
     ad = torch.optim.AdamW(model.parameters() if mu is None else other, lr=ADAM_LR,
                            betas=(.9,.95), weight_decay=0., fused=True)
     metrics = []
@@ -183,10 +182,6 @@ def train_arm(arm, model, ref, tok, train, test, task, prefixes, out, rollout_se
                                 clip_fraction=((ratio-1).abs() > CLIP).float().mean().item(),
                                 reward=rewards.mean().item(), informative_groups=(scale>0).sum().item(),
                                 optimizer_ms=elapsed, outcomes=dict(outcomes)))
-            if arm == "cache_tiled":
-                metrics[-1]["tile_bound_skips"] = mu.tile_skips
-                metrics[-1]["tile_repairs"] = [dict(matrix=j, **mu.tile_log[p])
-                                               for j,p in enumerate(matrices) if p in mu.tile_log]
         metrics[-1]["rollout_batch_seconds"] = time.perf_counter() - begin
         write(out / "metrics.json", metrics)
         if eval_every and len(metrics) % eval_every == 0 and i+4 < len(train):
@@ -223,15 +218,11 @@ def main():
     ap.add_argument("--checkpoint-batches", type=int, default=0, help="Atomically save and resume every N rollout batches.")
     ap.add_argument("--eval-every", type=int, default=0, help="Evaluate every N optimizer updates, at batch boundaries.")
     ap.add_argument("--save-final", action="store_true")
-    ap.add_argument("--solver-backend", choices=("auto", "torch", "quack"), default="auto")
-    ap.add_argument("--arms", nargs="+", choices=(*ARMS, "cache_tiled"), help="Run the listed optimizers.")
+    ap.add_argument("--arms", nargs="+", choices=ARMS, help="Run the listed optimizers.")
     ap.add_argument("--test-per-family", type=int, default=24)
     ap.add_argument("--eager-check", action="store_true")
     ap.add_argument("--rollout-seed", type=int, default=SEED)
-    ap.add_argument("--tiled-comparison", action="store_true", help="Compare ordinary async CacheMuon with tiled interpolation.")
-    ap.add_argument("--tile-rows", type=int, default=128)
-    ap.add_argument("--tile-blend", type=float, default=.5)
-    ap.add_argument("--arm-order", nargs="+", choices=(*ARMS, "cache_tiled"))
+    ap.add_argument("--arm-order", nargs="+", choices=ARMS)
     args = ap.parse_args()
     if args.sft_gpt2 is not None and args.pretrained_gpt2 is None:
         ap.error("--sft-gpt2 requires the pinned --pretrained-gpt2 snapshot")
@@ -241,9 +232,7 @@ def main():
         ap.error("positive batch/panel sizes and a nonnegative, batch-aligned evaluation interval are required")
     if args.extra_rl_panel and not args.discovery:
         ap.error("provide --discovery with --extra-rl-panel")
-    if args.tiled_comparison and args.arms:
-        ap.error("choose --arms or --tiled-comparison")
-    expected = tuple(args.arms) if args.arms else (("cache_async", "cache_tiled") if args.tiled_comparison else ARMS)
+    expected = tuple(args.arms) if args.arms else ARMS
     if len(set(expected)) != len(expected):
         ap.error("duplicate optimizer in --arms")
     args.arm_order = args.arm_order or expected
@@ -320,8 +309,6 @@ def main():
         return net.cuda().eval()
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.manual_seed(SEED)
-    optimizers.USE_CUSTOM_KERNELS = (args.solver_backend == "quack" or
-                                    (args.solver_backend == "auto" and torch.cuda.get_device_capability()[0] >= 9))
     optimizers.COMPILE = not args.eager_check
     prefixes = {r["instance_id"]: [tok.eos_token_id] + tok.encode("Question:\n" + r["prompt"] + "\nAnswer:\n", add_special_tokens=False) for r in train+test}
     def revision(repo, fallback_key):
@@ -335,13 +322,11 @@ def main():
                   cachemuon_commit=revision(HERE, "cachemuon_base"), scaling_commit=revision(args.scaling_repo, "scaling_rl"),
                   torch=torch.__version__, gpu=torch.cuda.get_device_name(), epochs=EPOCHS, draws=DRAWS, max_new=MAX_NEW,
                   clip=CLIP, kl=KL, adam_lr=ADAM_LR, muon_lr=MUON_LR, gamma=5., compile_check=optimizers.COMPILE,
-                  custom_kernels=optimizers.USE_CUSTOM_KERNELS, primary="held-out gold passes / all sampled completions",
+                  primary="held-out gold passes / all sampled completions",
                   timing="median optimizer update excluding first four; end-to-end median rollout batch excluding first two")
     design.update(rl_extension_sha256=sha(args.extra_rl_panel) if args.extra_rl_panel else None,
                   discovery_sha256=sha(args.discovery) if args.discovery else None, checkpoint_batches=args.checkpoint_batches,
                   eval_every=args.eval_every, save_final=args.save_final)
-    if "cache_tiled" in expected:
-        design.update(tile_rows=args.tile_rows, tile_blend=args.tile_blend)
     if (args.out / "design.json").exists():
         if json.loads((args.out/"design.json").read_text()) != json.loads(json.dumps(design)):
             raise RuntimeError("Run design changed; choose a fresh output directory.")
@@ -360,7 +345,7 @@ def main():
             path.mkdir(exist_ok=bool(args.checkpoint_batches))
             model = fresh()
             train_arm(arm, model, ref, tok, train, test, train_task, prefixes, path, args.rollout_seed,
-                      args.tile_rows, args.tile_blend, args.checkpoint_batches, args.eval_every, args.save_final)
+                      args.checkpoint_batches, args.eval_every, args.save_final)
             del model
             torch.cuda.empty_cache()
         results[arm] = json.loads((path/"heldout.json").read_text())
@@ -391,7 +376,7 @@ def main():
                          nonzero_gradient_updates=sum(x["grad_norm"]>0 for x in metrics))
         summary[arm] = entry
     comparisons = {}
-    primary = next((arm for arm in ("cache_tiled", "cache_async") if arm in expected), expected[0])
+    primary = "cache_async" if "cache_async" in expected else expected[0]
     for b in (*[arm for arm in expected if arm != primary], "start"):
         diff = scores[primary] - scores[b]
         comparisons[b] = dict(gain_pp=100*diff.mean(), paired_prompt_ci95_pp=(100*np.quantile(diff[idx].mean(1),[.025,.975])).tolist())

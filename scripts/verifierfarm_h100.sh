@@ -12,11 +12,12 @@ if [[ "$stage" == setup ]]; then
   py="$root/.venv/bin/python"
   "$py" -c 'import sys; assert (3,11) <= sys.version_info[:2] <= (3,12), "Use Python 3.11 or 3.12"'
   "$py" -m pip install --upgrade pip
-  "$py" -m pip install --index-url https://download.pytorch.org/whl/cu128 torch==2.9.1
-  "$py" -m pip install transformers==4.57.3 huggingface-hub==0.36.0 safetensors==0.6.2 tokenizers==0.22.0 numpy==2.3.1
-  # The torch GEMM backend does not import the optional Quack/CUTLASS kernels.
-  "$py" -m pip install --no-deps gram-newton-schulz==0.1.6
-  "$py" -c 'import torch, transformers, gram_newton_schulz; print(torch.__version__, transformers.__version__)'
+  # Same PyTorch build and solver install as the async-gate H100 runs, so Muon
+  # uses the package's CUDA kernels (quack-kernels and nvidia-cutlass-dsl).
+  "$py" -m pip install --index-url https://download.pytorch.org/whl/cu126 torch==2.7.1
+  "$py" -m pip install -r "$root/requirements.txt" --no-build-isolation
+  "$py" -m pip install transformers==4.57.3 huggingface-hub==0.36.0 safetensors==0.6.2 tokenizers==0.22.0
+  "$py" -c 'import torch, transformers, gram_newton_schulz, quack; print(torch.__version__, transformers.__version__)'
   exit 0
 fi
 py="${PYTHON:-$root/.venv/bin/python}"
@@ -25,16 +26,16 @@ out="${RUN_DIR:-$root/runs/verifierfarm-h100}"
 per_family="${SFT_PER_FAMILY:-320}"
 epochs="${SFT_EPOCHS:-6}"
 batch="${SFT_BATCH_SIZE:-16}"
-updates="${RL_UPDATES:-400}"
+updates="${RL_UPDATES:-500}"
 test_n="${EVAL_PER_FAMILY:-24}"
 eval_every="${EVAL_EVERY:-100}"
 save_batches="${SAVE_BATCHES:-25}"
-read -r -a seeds <<< "${SEEDS:-73109 73110 73111}"
-read -r -a arms <<< "${ARMS:-adamw gram cache_async cache_tiled}"
+read -r -a seeds <<< "${SEEDS:-73109}"
+read -r -a arms <<< "${ARMS:-adamw gram cache_async}"
 if [[ "$stage" == smoke ]]; then
   out="$out/smoke"
   epochs=1; batch=8; per_family=8; updates=6; test_n=2; eval_every=2; save_batches=2
-  seeds=(73109); arms=(adamw gram cache_async cache_tiled)
+  seeds=(73109); arms=(adamw gram cache_async)
 fi
 if [[ "$stage" != report ]]; then
   "$py" "$assets/prepare_model.py" "$model"
@@ -73,7 +74,6 @@ if [[ "$stage" != report ]]; then
       --discovery "$panels/discovery.jsonl" --extra-rl-panel "$extra" --pretrained-gpt2 "$model" --sft-gpt2 "$sft" \
       --out "$out/seed-$seed" --rollout-seed "$seed" --batches "$((updates/2))" --test-per-family "$test_n" \
       --arms "${arms[@]}" --arm-order "${order[@]}" --eval-every "$eval_every" --checkpoint-batches "$save_batches" \
-      --solver-backend "${SOLVER_BACKEND:-torch}" --tile-rows "${TILE_ROWS:-128}" --tile-blend "${TILE_BLEND:-0.5}" \
       --save-final 2>&1 | tee -a "$out/seed-$seed.log"
   done
 fi
