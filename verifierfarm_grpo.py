@@ -111,7 +111,7 @@ def evaluate(model, tok, rows, task, prefixes):
 
 
 def train_arm(arm, model, ref, tok, train, test, task, prefixes, out, rollout_seed,
-              checkpoint_batches=0, eval_every=0, save_final=False):
+              checkpoint_batches=0, eval_every=0, save_final=False, selection=()):
     matrices, other = [], []
     for name, p in model.named_parameters():
         if p.ndim == 2 and (".layers." in name or name.startswith("transformer.h.")):
@@ -199,11 +199,14 @@ def train_arm(arm, model, ref, tok, train, test, task, prefixes, out, rollout_se
     if save_final:
         model.save_pretrained(out/"final", safe_serialization=True)
         tok.save_pretrained(out/"final")
+    if selection:
+        write(out / "selection.json", evaluate(model, tok, list(selection), task, prefixes))
     write(out / "heldout.json", results)
     return results, metrics
 
 
 def main():
+    global ADAM_LR, MUON_LR
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--scaling-repo", type=Path, required=True)
     ap.add_argument("--confirmation", type=Path, required=True)
@@ -223,6 +226,12 @@ def main():
     ap.add_argument("--eager-check", action="store_true")
     ap.add_argument("--rollout-seed", type=int, default=SEED)
     ap.add_argument("--arm-order", nargs="+", choices=ARMS)
+    ap.add_argument("--families", nargs="+", choices=FAMILIES, default=list(FAMILIES),
+                    help="Task families to train and evaluate on. Each rollout batch keeps four prompts.")
+    ap.add_argument("--adam-lr", type=float, default=ADAM_LR)
+    ap.add_argument("--muon-lr", type=float, default=MUON_LR)
+    ap.add_argument("--selection-eval", action="store_true",
+                    help="Also score the final policy on the discovery panel, for choosing settings.")
     args = ap.parse_args()
     if args.sft_gpt2 is not None and args.pretrained_gpt2 is None:
         ap.error("--sft-gpt2 requires the pinned --pretrained-gpt2 snapshot")
@@ -230,8 +239,12 @@ def main():
         ap.error("provide --pretrained-gpt2 or a Pythia archive --drive")
     if min(args.batches, args.test_per_family) < 1 or args.checkpoint_batches < 0 or args.eval_every < 0 or args.eval_every % EPOCHS:
         ap.error("positive batch/panel sizes and a nonnegative, batch-aligned evaluation interval are required")
-    if args.extra_rl_panel and not args.discovery:
-        ap.error("provide --discovery with --extra-rl-panel")
+    if (args.extra_rl_panel or args.selection_eval) and not args.discovery:
+        ap.error("provide --discovery with --extra-rl-panel or --selection-eval")
+    kept = tuple(f for f in FAMILIES if f in args.families)
+    if args.batches * 4 % len(kept):
+        ap.error("four prompts per batch must divide evenly among the families")
+    ADAM_LR, MUON_LR = args.adam_lr, args.muon_lr
     expected = tuple(args.arms) if args.arms else ARMS
     if len(set(expected)) != len(expected):
         ap.error("duplicate optimizer in --arms")
@@ -244,18 +257,25 @@ def main():
     train_file = args.scaling_repo / "experiments/rl_posttraining_proxy_research/protocol_v0/train.jsonl"
     train_task = VerifierFarmTask(train_file, shuffle_seed=None)
     test_task = VerifierFarmTask(args.confirmation, shuffle_seed=None)
-    original_batches = min(args.batches, 16) if args.extra_rl_panel else args.batches
-    reserved = stratified(train_task.rows, original_batches, SEED)
+    # Draw from all four families so the shuffles match the SFT reservation, then keep the requested ones.
+    def keep(rows):
+        return [r for r in rows if r["family"] in kept]
+    per_family = args.batches * 4 // len(kept)
+    original = min(per_family, 16) if args.extra_rl_panel else per_family
+    reserved = keep(stratified(train_task.rows, original, SEED))
     train = list(reserved)
-    if args.extra_rl_panel and args.batches > original_batches:
+    discovery = VerifierFarmTask(args.discovery, shuffle_seed=None).rows if args.discovery else []
+    if args.extra_rl_panel and per_family > original:
         extra = VerifierFarmTask(args.extra_rl_panel, shuffle_seed=None).rows
-        discovery = VerifierFarmTask(args.discovery, shuffle_seed=None).rows
         for field in ("instance_id", "prompt"):
             values = {r[field] for r in extra}
             if len(values) != len(extra) or values & {r[field] for r in train_task.rows+test_task.rows+discovery}:
                 raise ValueError(f"RL extension contains duplicate or reserved {field}")
-        train.extend(stratified(extra, args.batches-original_batches, 12022026))
-    test = stratified(test_task.rows, args.test_per_family, SEED+1)
+        train.extend(keep(stratified(extra, per_family-original, 12022026)))
+    test = keep(stratified(test_task.rows, args.test_per_family, SEED+1))
+    selection = [corrected(r) for r in keep(discovery)] if args.selection_eval else []
+    for field in ("instance_id", "prompt"):
+        assert not {r[field] for r in selection} & {r[field] for r in train_task.rows+test_task.rows}
     # The archived generator folds its operators left-to-right, while the
     # displayed expressions have no parentheses. Score what the prompt says.
     arithmetic_keys_changed = {name:sum(corrected(r) != r for r in rows)
@@ -310,7 +330,7 @@ def main():
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.manual_seed(SEED)
     optimizers.COMPILE = not args.eager_check
-    prefixes = {r["instance_id"]: [tok.eos_token_id] + tok.encode("Question:\n" + r["prompt"] + "\nAnswer:\n", add_special_tokens=False) for r in train+test}
+    prefixes = {r["instance_id"]: [tok.eos_token_id] + tok.encode("Question:\n" + r["prompt"] + "\nAnswer:\n", add_special_tokens=False) for r in train+test+selection}
     def revision(repo, fallback_key):
         if (repo/".git").exists():
             return subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
@@ -327,6 +347,8 @@ def main():
     design.update(rl_extension_sha256=sha(args.extra_rl_panel) if args.extra_rl_panel else None,
                   discovery_sha256=sha(args.discovery) if args.discovery else None, checkpoint_batches=args.checkpoint_batches,
                   eval_every=args.eval_every, save_final=args.save_final)
+    if kept != FAMILIES or args.selection_eval:
+        design.update(families=kept, selection_ids=[r["instance_id"] for r in selection])
     if (args.out / "design.json").exists():
         if json.loads((args.out/"design.json").read_text()) != json.loads(json.dumps(design)):
             raise RuntimeError("Run design changed; choose a fresh output directory.")
@@ -345,7 +367,7 @@ def main():
             path.mkdir(exist_ok=bool(args.checkpoint_batches))
             model = fresh()
             train_arm(arm, model, ref, tok, train, test, train_task, prefixes, path, args.rollout_seed,
-                      args.checkpoint_batches, args.eval_every, args.save_final)
+                      args.checkpoint_batches, args.eval_every, args.save_final, selection)
             del model
             torch.cuda.empty_cache()
         results[arm] = json.loads((path/"heldout.json").read_text())
@@ -358,13 +380,13 @@ def main():
     scores = {k:np.array([np.mean(row["gold"]) for row in v]) for k,v in results.items()}
     rng = np.random.default_rng(8471)
     # Resample complete prompts within family, retaining pairing and all draws.
-    idx = np.concatenate([rng.choice(np.arange(f,len(test),4), size=(10000,len(test)//4), replace=True)
-                          for f in range(4)], axis=1)
+    idx = np.concatenate([rng.choice(np.arange(f,len(test),len(kept)), size=(10000,len(test)//len(kept)), replace=True)
+                          for f in range(len(kept))], axis=1)
     summary = {}
     for arm, rates in scores.items():
         entry = dict(passes=int(round(rates.sum()*DRAWS)), draws=len(test)*DRAWS,
                      accuracy_pct=100*rates.mean(),
-                     family_pct={f:100*rates[i::4].mean() for i,f in enumerate(FAMILIES)})
+                     family_pct={f:100*rates[i::len(kept)].mean() for i,f in enumerate(kept)})
         if arm != "start":
             metrics = json.loads((args.out/arm/"metrics.json").read_text())
             assert len(metrics) == args.batches * EPOCHS

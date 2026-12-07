@@ -27,7 +27,7 @@ Both runs use:
 
 ### Interpreting the comparison
 
-- **The configured algorithms differ only in caching.** CacheMuon with every cache check forced to miss gives updates identical to GramMuon's (`tests/test_optimizers.py`). Each method has one seed, so small loss differences may still be noise.
+- **The configured algorithms differ only in caching.** Each method has one seed, so small loss differences may still be noise.
 - **Newton-Schulz uses BF16, which is a deviation from the blog.** The blog's final algorithm and the package use FP16. The CacheMuon paper says its GPT-2 runs use BF16, but does not separately give the precision of Newton-Schulz or its cached transforms. The package has no precision option, so `cachemuon/optimizers.py` replaces `torch` inside the package's solver module with a stand-in whose `float16` is BF16. The installed package files are not changed. **The package's CUDA kernels have not been run in BF16 here.**
 - **The package does not return CacheMuon's transform.** `cachemuon/optimizers.py` wraps the package's `mm` function to save the two Q matrices it multiplies into X, then multiplies them together. This uses private parts of the package, so keep the version pinned. The multiplication and the cache checks use plain PyTorch, not the package's kernels. **This can make caching look less useful**, because only the full solves use the faster kernels.
 - **The paper is inconsistent about the restart.** Its main text (Section 3.1) restarts after iteration 2, as the blog and its released code do. Its appendix pseudocode, with S = {2}, restarts before iteration 2. This code follows the main text.
@@ -44,24 +44,15 @@ Run all commands from the repository root.
 >
 > **This does not require 18 GB more RAM, and GPU memory use does not change.** The file is memory-mapped, so only the parts being read are loaded. The operating system may use spare RAM to cache the file, and can free that memory when needed.
 
-1. **Install:** on Linux, install PyTorch first, then run `pip install -r requirements.txt --no-build-isolation`. Check that the PyTorch build supports the NVIDIA driver. The package also lists **CUDA 12.9 or newer** and an H100, B200 or B300 as requirements; **this has not been tested with PyTorch 2.7.1 here**. On an H100, `tests.test_optimizers` (step 3) runs full-size solves with the CUDA kernels.
-
-   To run only the optimizer tests on a Mac, use Python 3.12, because the package cannot be imported on 3.14 with PyTorch 2.9.1. Install PyTorch and NumPy at the versions in `requirements.txt`, then run `pip install --no-deps gram-newton-schulz==0.1.6`. This skips the CUDA kernel packages, so the tests use the package's plain PyTorch version.
+1. **Install:** on Linux, install PyTorch first, then run `pip install -r requirements.txt --no-build-isolation`. Check that the PyTorch build supports the NVIDIA driver. The package also lists **CUDA 12.9 or newer** and an H100, B200 or B300 as requirements; **this has not been tested with PyTorch 2.7.1 here**.
 2. **Prepare the data:** `python -m cachemuon.prepare_openwebtext`. This downloads the full tokenized dataset (**about 18 GB**) with `curl` and verifies its SHA-256. It needs no GPU, so run it before paying for GPU time if possible. Run the same command again to resume an interrupted download.
-3. **Test:**
-
-   ```sh
-   python -m tests.test_data
-   python -m tests.test_optimizers
-   ```
-
-4. **Run the preflight.** It repeats step 3, runs a 20-step smoke test of GramMuon, CacheMuon and CacheMuon without the async gate, and stops with an error unless all three have the same step-0 validation loss and step-1 training loss. It also prints each full run's estimated time, from the step times after 10 warm-up steps, and peak memory. **Check that the total fits the allocation before continuing.**
+3. **Run the preflight.** It runs a 20-step smoke test of GramMuon, CacheMuon and CacheMuon without the async gate, and stops with an error unless all three have the same step-0 validation loss and step-1 training loss. It also prints each full run's estimated time, from the step times after 10 warm-up steps, and peak memory. **Check that the total fits the allocation before continuing.**
 
    ```sh
    scripts/preflight_h100.sh
    ```
 
-5. **Start the three full runs, one after the other:**
+4. **Start the three full runs, one after the other:**
 
    ```sh
    scripts/run_h100.sh configs/h100/gram_bf16.json configs/h100/cache_bf16.json configs/h100/cache_sync_bf16.json
@@ -127,7 +118,6 @@ The console and `console.log` show progress every 10 steps, plus the total times
 | --- | --- |
 | `cachemuon/optimizers.py` | GramMuon and CacheMuon, built on the package |
 | `cachemuon/flops.py` | FLOP formulas for the logs |
-| `cachemuon/residual.cu`, `cachemuon/residual_kernel.py` | One-kernel residual (`C Cᵀ` on the Tensor Cores with WMMA, BF16 inputs and FP32 sums, then subtract `I`, square and add up), **off by default** (`RESIDUAL_KERNEL` in `optimizers.py`). Needs sm_80 or newer. It may still be slower than the compiled PyTorch check; `python -m tests.test_residual_kernel` checks it and compares their times on CUDA. Needs `nvcc`, a C++ compiler and `pip install ninja`. |
 | `cachemuon/train_long.py` | Trainer, including snapshots |
 | `cachemuon/model.py` | GPT-2 model built from `nn.TransformerEncoderLayer` |
 | `cachemuon/data.py`, `data/openwebtext_manifest.json` | Random-window sampling and expected file and sampling hashes |
@@ -135,7 +125,6 @@ The console and `console.log` show progress every 10 steps, plus the total times
 | `scripts/run_h100.sh` | Launcher |
 | `scripts/preflight_h100.sh`, `scripts/preflight_check.py` | Tests, smoke runs, matching-start check and time estimate before the full runs |
 | `configs/h100/` | Three full-run and three smoke-test configurations (the `cache_sync` ones turn off the async gate) |
-| `tests/` | Data and optimizer tests |
 | `runs/` | Training output, created when a run starts |
 
 ## Sources

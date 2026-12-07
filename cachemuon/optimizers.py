@@ -63,16 +63,8 @@ def check(q, m):
 COMPILE = True
 compiled_check = torch.compile(check, dynamic=False)
 
-# On CUDA, use the one-kernel residual in residual.cu instead (not compiled).
-# Off by default: run tests.test_residual_kernel on the GPU to see if it is faster.
-RESIDUAL_KERNEL = False
-
 def cache_candidate(m, state):
     """Queue the cached-Q candidate and its residual. No sync: residual stays on the GPU."""
-    if RESIDUAL_KERNEL and m.is_cuda:
-        from cachemuon.residual_kernel import residual as residual_cuda
-        candidate = state['cache'] @ normalize(m)
-        return candidate, residual_cuda(candidate)
     fn = compiled_check if COMPILE and m.is_cuda else check
     return fn(state['cache'], m)
 
@@ -195,7 +187,8 @@ class Muon(torch.optim.Optimizer):
                     if p.is_cuda: self.timers[p][0].record()
                     cand, r = cache_candidate(m, state)
                     if p.is_cuda: self.timers[p][1].record()
-                    value, checked = r.item(), True     # waits for the GPU
+                    value = r.item()      # waits for the GPU
+                    checked = True
                     hit = value <= self.gamma           # NaN counts as a miss
                 if p.is_cuda: self.timers[p][2].record()
                 if checked:

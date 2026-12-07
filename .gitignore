@@ -12,3 +12,10 @@ __pycache__/
 *.tmp
 *.log
 data/openwebtext/
+
+# Our results: run outputs, logs, checkpoints, figures and handoff zips
+runs/
+figures/
+*.safetensors
+*.zip
+.DS_Store
