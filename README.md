@@ -6,7 +6,7 @@ Authors: Aiden Zhang and Daniel Liang. The earlier RTX 4070 laptop study, includ
 
 ## VerifierFarm SFT and GRPO on one H100
 
-The handoff trains GPT-2 Small on verifier-accepted demonstrations, then compares AdamW, GramMuon and CacheMuon from the same SFT checkpoint. The default is 480 SFT updates followed by 500 GRPO updates per optimizer on one rollout seed. [Setup, launch and restart instructions](handoff/verifierfarm/START_HERE.md)
+The VerifierFarm launcher fine-tunes GPT-2 Small on demonstrations that pass the verifier. AdamW, GramMuon and CacheMuon then start GRPO from the same checkpoint. The default run uses 480 SFT updates and 500 GRPO updates per optimizer with one rollout seed. [Setup, launch and restart instructions](handoff/verifierfarm/START_HERE.md)
 
 ## The two runs
 

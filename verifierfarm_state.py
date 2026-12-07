@@ -1,6 +1,5 @@
-"""Atomic training snapshots and exact restart of batch-boundary logs."""
+"""Save training checkpoints and rewind logs on resume."""
 import json
-from pathlib import Path
 
 import torch
 
@@ -12,6 +11,7 @@ def save_snapshot(path, **state):
 
 
 def restore_log(path, length):
+    """Discard log entries written after the checkpoint's byte offset."""
     if not path.exists() and length == 0:
         return
     if path.stat().st_size < length:

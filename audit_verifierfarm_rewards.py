@@ -1,4 +1,4 @@
-"""Independently replay archived VerifierFarm scores and audit arithmetic keys."""
+"""Replay VerifierFarm rewards and check the arithmetic answer keys."""
 import argparse
 import ast
 from collections import Counter
@@ -8,14 +8,17 @@ from pathlib import Path
 import sys
 
 
+OPERATIONS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul}
+
+
 def arithmetic_value(expression):
-    operations = {ast.Add:operator.add, ast.Sub:operator.sub, ast.Mult:operator.mul}
     def value(node):
         if isinstance(node, ast.Constant) and type(node.value) is int:
             return node.value
-        if isinstance(node, ast.BinOp) and type(node.op) in operations:
-            return operations[type(node.op)](value(node.left), value(node.right))
+        if isinstance(node, ast.BinOp) and type(node.op) in OPERATIONS:
+            return OPERATIONS[type(node.op)](value(node.left), value(node.right))
         raise ValueError(f"Unexpected arithmetic expression: {expression}")
+
     return value(ast.parse(expression, mode="eval").body)
 
 
@@ -24,77 +27,116 @@ def corrected(row):
         return row
     expression = row["metadata"]["expression"]
     assert row["prompt"] == "Compute exactly: " + expression
-    return dict(row, metadata=dict(row["metadata"], answer=arithmetic_value(expression)))
+    metadata = {**row["metadata"], "answer": arithmetic_value(expression)}
+    return {**row, "metadata": metadata}
+
+
+def audit_keys(rows):
+    arithmetic = [row for row in rows if row["family"] == "arithmetic"]
+    wrong = []
+    for row in arithmetic:
+        stored = row["metadata"]["answer"]
+        correct = corrected(row)["metadata"]["answer"]
+        if stored != correct:
+            wrong.append({"prompt": row["prompt"], "stored": stored, "correct": correct})
+    return {
+        "arithmetic_count": len(arithmetic),
+        "incorrect_arithmetic_keys": len(wrong),
+        "example": wrong[:1],
+    }
+
+
+def rescore(records, source, uses_corrected_keys):
+    from experiments.rl_posttraining_proxy_research.verifier_farm import ALL_FAMILIES, VerifierInstance
+    from tasks.verifier_farm import clean_completion
+
+    counts = Counter()
+    for record in records:
+        row = source[record["id"]]
+        original = VerifierInstance(**row)
+        fixed = VerifierInstance(**corrected(row))
+        family = ALL_FAMILIES[original.family]
+        rewards = set()
+        for text, reward, passed in zip(record["texts"], record["rewards"], record["gold"], strict=True):
+            answer = clean_completion(text)
+            original_score = family.gold(original, answer)
+            fixed_score = family.gold(fixed, answer)
+            score = fixed_score if uses_corrected_keys else original_score
+            assert score.passed == passed and abs(score.reward - reward) < 1e-10
+            counts["draws"] += 1
+            counts["changed_after_correcting_arithmetic"] += original_score.reward != fixed_score.reward
+            counts["passes"] += score.passed
+            rewards.add(score.reward)
+        counts["varying_groups"] += len(rewards) > 1
+    return dict(counts)
+
+
+def audit_seed(path, source):
+    from experiments.rl_posttraining_proxy_research.verifier_farm import ALL_FAMILIES, VerifierInstance
+
+    design = json.loads((path / "design.json").read_text())
+    # Older runs used the answers stored in the original panel.
+    uses_corrected_keys = "arithmetic_keys_changed" in design
+    ids = design["test_ids"] + design["train_ids"]
+    oracle_passes = empty_rejections = 0
+    for instance_id in ids:
+        row = source[instance_id]
+        example = VerifierInstance(**(corrected(row) if uses_corrected_keys else row))
+        family = ALL_FAMILIES[example.family]
+        oracle_passes += family.gold(example, family.reference_solution(example)).passed
+        empty_rejections += not family.gold(example, "").passed
+    assert oracle_passes == empty_rejections == len(ids)
+
+    train_rows = (source[instance_id] for instance_id in design["train_ids"])
+    common = json.loads((path / "common-start.json").read_text())
+    report = {
+        "canonical_controls_passed": oracle_passes,
+        "empty_controls_rejected": empty_rejections,
+        "canonical_controls": len(ids),
+        "train_wrong_keys": sum(corrected(row) != row for row in train_rows),
+        "common_start": rescore(common, source, uses_corrected_keys),
+    }
+    for arm in design["arms"]:
+        arm_dir = path / arm
+        with (arm_dir / "rollouts.jsonl").open() as batches:
+            records = (record for line in batches for record in json.loads(line))
+            train = rescore(records, source, uses_corrected_keys)
+        heldout = json.loads((arm_dir / "heldout.json").read_text())
+        report[arm] = {"train": train, "heldout": rescore(heldout, source, uses_corrected_keys)}
+    return report
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--repo", type=Path, required=True)
-    p.add_argument("--panel", type=Path, required=True)
-    p.add_argument("--extra-rl-panel", type=Path)
-    p.add_argument("--root", type=Path, required=True)
-    a = p.parse_args()
-    sys.path.insert(0,str(a.repo))
-    from experiments.rl_posttraining_proxy_research.verifier_farm import ALL_FAMILIES, VerifierInstance
-    from tasks.verifier_farm import clean_completion
-    train = a.repo/"experiments/rl_posttraining_proxy_research/protocol_v0/train.jsonl"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", type=Path, required=True)
+    parser.add_argument("--panel", type=Path, required=True)
+    parser.add_argument("--extra-rl-panel", type=Path)
+    parser.add_argument("--root", type=Path, required=True)
+    args = parser.parse_args()
+    sys.path.insert(0, str(args.repo))
+
+    train = args.repo / "experiments/rl_posttraining_proxy_research/protocol_v0/train.jsonl"
+    panels = [("train", train), ("confirmation", args.panel)]
+    if args.extra_rl_panel:
+        panels.append(("rl_extension", args.extra_rl_panel))
     source = {}
     report = {}
-    panels = [("train",train),("confirmation",a.panel)]
-    if a.extra_rl_panel:
-        panels.append(("rl_extension", a.extra_rl_panel))
     for name, path in panels:
-        rows = [json.loads(l) for l in path.read_text().splitlines()]
-        source.update({r["instance_id"]:r for r in rows})
-        errors = [r for r in rows if corrected(r) != r]
-        arith = [r for r in rows if r["family"]=="arithmetic"]
-        report[name] = {"arithmetic_count":len(arith),"incorrect_arithmetic_keys":len(errors),
-                        "example":[{"prompt":r["prompt"],"stored":r["metadata"]["answer"],
-                                    "correct":corrected(r)["metadata"]["answer"]} for r in errors[:1]]}
-    for path in sorted(a.root.glob("seed-*")):
-        if not path.is_dir() or not (path/"summary.json").exists():
-            continue
-        d=json.loads((path/"design.json").read_text())
-        uses_corrected_keys = "arithmetic_keys_changed" in d
-        ids=d["test_ids"]+d["train_ids"]
-        oracle_passes = 0
-        empty_rejections = 0
-        for k in ids:
-            ex=VerifierInstance(**(corrected(source[k]) if uses_corrected_keys else source[k]))
-            oracle_passes += ALL_FAMILIES[ex.family].gold(ex,ALL_FAMILIES[ex.family].reference_solution(ex)).passed
-            empty_rejections += not ALL_FAMILIES[ex.family].gold(ex,"").passed
-        assert oracle_passes == empty_rejections == len(ids)
-        def rescore(batches):
-            counts=Counter()
-            for r in batches:
-                row=source[r["id"]]
-                raw=VerifierInstance(**row)
-                fixed=VerifierInstance(**corrected(row))
-                family=ALL_FAMILIES[raw.family]
-                rewards=[]
-                for txt,gr,passed in zip(r["texts"],r["rewards"],r["gold"],strict=True):
-                    raw_score=family.gold(raw,clean_completion(txt))
-                    alt_score=family.gold(fixed,clean_completion(txt))
-                    recorded_score = alt_score if uses_corrected_keys else raw_score
-                    assert recorded_score.passed==passed and abs(recorded_score.reward-gr)<1.e-10
-                    counts["draws"]+=1
-                    counts["changed_after_correcting_arithmetic"]+=int(raw_score.reward!=alt_score.reward)
-                    counts["passes"]+=recorded_score.passed
-                    rewards.append(recorded_score.reward)
-                counts["varying_groups"]+=len(set(rewards))>1
-            return dict(counts)
-        seed_report={"canonical_controls_passed":oracle_passes,"empty_controls_rejected":empty_rejections,"canonical_controls":len(ids),
-                     "train_wrong_keys":sum(corrected(source[k])!=source[k] for k in d["train_ids"]),
-                     "common_start":rescore(json.loads((path/"common-start.json").read_text()))}
-        for name in d["arms"]:
-            seed_report[name]={"train":rescore(r for line in (path/name/"rollouts.jsonl").read_text().splitlines() for r in json.loads(line)),
-                               "heldout":rescore(json.loads((path/name/"heldout.json").read_text()))}
-        report[path.name]=seed_report
-    (a.root/"verifier-audit.json").write_text(json.dumps(report,indent=2))
-    print(json.dumps({k:(v if not k.startswith("seed-") else
-                         {f:v[f] for f in ("canonical_controls_passed","canonical_controls","train_wrong_keys","common_start","cache_async") if f in v})
-                      for k,v in report.items()},indent=2))
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        source.update((row["instance_id"], row) for row in rows)
+        report[name] = audit_keys(rows)
+
+    console = report.copy()
+    console_fields = ("canonical_controls_passed", "canonical_controls", "train_wrong_keys", "common_start", "cache_async")
+    for path in sorted(args.root.glob("seed-*")):
+        if path.is_dir() and (path / "summary.json").exists():
+            seed = audit_seed(path, source)
+            report[path.name] = seed
+            console[path.name] = {name: seed[name] for name in console_fields if name in seed}
+
+    (args.root / "verifier-audit.json").write_text(json.dumps(report, indent=2))
+    print(json.dumps(console, indent=2))
 
 
-if __name__=="__main__":
+if __name__ == "__main__":
     main()

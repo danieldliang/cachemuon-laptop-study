@@ -1,4 +1,4 @@
-"""Generate balanced, fresh RL examples disjoint from every original panel."""
+"""Generate an RL panel with equal counts per family and difficulty."""
 import argparse
 from dataclasses import asdict
 import json
@@ -6,7 +6,9 @@ from pathlib import Path
 import sys
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE/"scaling_src"))
+SOURCE = HERE / "scaling_src"
+PANEL_SEED = 12022026
+sys.path.insert(0, str(SOURCE))
 from experiments.rl_posttraining_proxy_research.verifier_farm import FAMILIES
 
 
@@ -17,23 +19,32 @@ def main():
     args = p.parse_args()
     if args.out.exists() or args.per_difficulty < 1:
         p.error("select a new output path and a positive count")
-    train = HERE/"scaling_src/experiments/rl_posttraining_proxy_research/protocol_v0/train.jsonl"
-    reserved = [json.loads(line) for f in (train, HERE/"panels/discovery.jsonl", HERE/"panels/confirmation.jsonl")
-                for line in f.read_text().splitlines()]
-    ids = {r["instance_id"] for r in reserved}
-    prompts = {r["prompt"] for r in reserved}
+    original_panels = (
+        SOURCE / "experiments/rl_posttraining_proxy_research/protocol_v0/train.jsonl",
+        HERE / "panels/discovery.jsonl",
+        HERE / "panels/confirmation.jsonl",
+    )
+    ids = set()
+    prompts = set()
+    for path in original_panels:
+        for line in path.read_text().splitlines():
+            row = json.loads(line)
+            ids.add(row["instance_id"])
+            prompts.add(row["prompt"])
+
     output = []
+    candidate_limit = max(15000, args.per_difficulty * 100)
     for family in FAMILIES.values():
         for difficulty in (1, 2, 3):
             accepted = 0
-            for candidate in range(max(15000, args.per_difficulty * 100)):
-                ex = family.generate(candidate, 12022026, difficulty)
-                if ex.instance_id in ids or ex.prompt in prompts:
+            for candidate in range(candidate_limit):
+                example = family.generate(candidate, PANEL_SEED, difficulty)
+                if example.instance_id in ids or example.prompt in prompts:
                     continue
-                assert family.gold(ex, family.reference_solution(ex)).passed
-                ids.add(ex.instance_id)
-                prompts.add(ex.prompt)
-                output.append(asdict(ex))
+                assert family.gold(example, family.reference_solution(example)).passed
+                ids.add(example.instance_id)
+                prompts.add(example.prompt)
+                output.append(asdict(example))
                 accepted += 1
                 if accepted == args.per_difficulty:
                     break
@@ -42,7 +53,7 @@ def main():
     with args.out.open("x", encoding="utf8", newline="\n") as stream:
         for row in output:
             stream.write(json.dumps(row, sort_keys=True) + "\n")
-    print(f"Wrote {12 * args.per_difficulty} RL-only examples to {args.out}")
+    print(f"Wrote {len(output)} RL-only examples to {args.out}")
 
 
 if __name__ == "__main__":

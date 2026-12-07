@@ -15,36 +15,54 @@ def read(path):
 
 
 def accuracy(panel, family=None):
-    scores = [g for row in panel if family in (None, row["family"]) for g in row["gold"]]
+    if family is not None:
+        panel = (row for row in panel if row["family"] == family)
+    scores = [score for row in panel for score in row["gold"]]
     return 100 * sum(scores) / len(scores)
+
+
+def load_run(run, arm):
+    arm_dir = run / arm
+    design = read(run / "design.json")
+    metrics = read(arm_dir / "metrics.json")
+    heldout = read(arm_dir / "heldout.json")
+    start_accuracy = accuracy(read(run / "common-start.json"))
+    heldout_accuracy = accuracy(heldout)
+
+    curve = {0: start_accuracy}
+    for snapshot in sorted(arm_dir.glob("eval-*.json")):
+        step = int(snapshot.stem.split("-")[1])
+        curve[step] = accuracy(read(snapshot))
+    curve[len(metrics)] = heldout_accuracy
+
+    gates = Counter()
+    for row in metrics:
+        if row["grad_norm"] > 0:
+            gates += Counter(row["outcomes"])
+    checks = gates["hit"] + gates["miss"]
+    timed = metrics[4:]
+    return {
+        "seed": design["seed"],
+        "start": start_accuracy,
+        "heldout": heldout_accuracy,
+        "selection": accuracy(read(arm_dir / "selection.json")),
+        "curve": curve,
+        "families": {family: accuracy(heldout, family) for family in design["families"]},
+        "kl": mean(row["sampled_kl"] for row in metrics[-100:]),
+        "hit_pct": 100 * gates["hit"] / checks if checks else None,
+        "optimizer_ms": median(row["optimizer_ms"] for row in timed),
+        "batch_seconds": median(row["rollout_batch_seconds"] for row in timed if "rollout_batch_seconds" in row),
+        "train_ids": design["train_ids"],
+        "test_ids": design["test_ids"],
+        "checkpoint": design["checkpoint_sha256"],
+    }
 
 
 def load(root):
     configs = []
     for path in sorted(root.glob("*-lr*")):
         arm, rate = path.name.rsplit("-lr", 1)
-        runs = []
-        for run in sorted(path.glob("seed-*")):
-            if not (run/"summary.json").exists():
-                continue
-            design, metrics = read(run/"design.json"), read(run/arm/"metrics.json")
-            end, start = read(run/arm/"heldout.json"), read(run/"common-start.json")
-            curve = {0: accuracy(start)}
-            for f in sorted((run/arm).glob("eval-*.json")):
-                curve[int(f.stem.split("-")[1])] = accuracy(read(f))
-            curve[len(metrics)] = accuracy(end)
-            gates = sum((Counter(m["outcomes"]) for m in metrics if m["grad_norm"] > 0), Counter())
-            checks = gates["hit"] + gates["miss"]
-            warm = metrics[4:]
-            runs.append(dict(
-                seed=design["seed"], start=accuracy(start), heldout=accuracy(end),
-                selection=accuracy(read(run/arm/"selection.json")), curve=curve,
-                families={f: accuracy(end, f) for f in design["families"]},
-                kl=mean(m["sampled_kl"] for m in metrics[-100:]),
-                hit_pct=100 * gates["hit"] / checks if checks else None,
-                optimizer_ms=median(m["optimizer_ms"] for m in warm),
-                batch_seconds=median(m["rollout_batch_seconds"] for m in warm if "rollout_batch_seconds" in m),
-                train_ids=design["train_ids"], test_ids=design["test_ids"], checkpoint=design["checkpoint_sha256"]))
+        runs = [load_run(run, arm) for run in sorted(path.glob("seed-*")) if (run / "summary.json").exists()]
         if runs:
             configs.append(dict(arm=arm, rate=rate, runs=runs))
     return configs

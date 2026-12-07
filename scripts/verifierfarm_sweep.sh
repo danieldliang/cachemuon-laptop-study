@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Learning-rate sweep for GRPO on the graph and scheduling families, from an existing SFT checkpoint.
+# Sweep AdamW and GramMuon learning rates on graph navigation and scheduling.
 #   SFT_DIR=/path/to/sft bash scripts/verifierfarm_sweep.sh
-# AdamW and GramMuon each run three learning rates on the same four rollout seeds. CacheMuon then
-# runs at GramMuon's best rate, chosen on the discovery panel. Finished runs are skipped on a rerun.
+# CacheMuon uses the GramMuon rate with the best discovery score.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 assets="$root/handoff/verifierfarm"
@@ -20,29 +19,44 @@ export TORCHINDUCTOR_COMPILE_THREADS="${TORCHINDUCTOR_COMPILE_THREADS:-1}"
 data="$assets/scaling_src"
 panels="$assets/panels"
 
-run() {   # arm, learning rate, seed
-  local arm="$1" lr="$2" seed="$3" flag=--muon-lr
-  local dir="$out/$arm-lr$lr/seed-$seed"
-  if [[ -e "$dir/summary.json" ]]; then return; fi
-  rm -rf "$dir"   # an unfinished run starts over
-  if [[ "$arm" == adamw ]]; then flag=--adam-lr; fi
-  mkdir -p "$out/$arm-lr$lr"
+run_seed() {
+  local arm="$1" lr="$2" seed="$3"
+  local config_dir="$out/$arm-lr$lr"
+  local run_dir="$config_dir/seed-$seed" log="$config_dir/seed-$seed.log"
+  if [[ -e "$run_dir/summary.json" ]]; then
+    return
+  fi
+  rm -rf "$run_dir"  # Restart any partial run. Its log stays in the parent directory.
+  local lr_flag=--muon-lr
+  if [[ "$arm" == adamw ]]; then
+    lr_flag=--adam-lr
+  fi
+  mkdir -p "$config_dir"
   "$py" "$root/verifierfarm_grpo.py" --scaling-repo "$data" --confirmation "$panels/confirmation.jsonl" \
     --discovery "$panels/discovery.jsonl" --extra-rl-panel "$panels/rl-extra.jsonl" --pretrained-gpt2 "$model" \
-    --sft-gpt2 "$sft" --out "$dir" --rollout-seed "$seed" --batches "$((updates/2))" --test-per-family 24 \
-    --families graph_navigation scheduling --arms "$arm" "$flag" "$lr" --eval-every 100 --selection-eval \
-    2>&1 | tee -a "$out/$arm-lr$lr/seed-$seed.log" | grep -E "updates (200|400) |Traceback|Error" || true
-  [[ -e "$dir/summary.json" ]] || { echo "$arm lr=$lr seed=$seed failed; see $out/$arm-lr$lr/seed-$seed.log" >&2; exit 1; }
+    --sft-gpt2 "$sft" --out "$run_dir" --rollout-seed "$seed" --batches "$((updates / 2))" --test-per-family 24 \
+    --families graph_navigation scheduling --arms "$arm" "$lr_flag" "$lr" --eval-every 100 --selection-eval \
+    2>&1 | tee -a "$log" | grep -E "updates (200|400) |Traceback|Error" || true
+  if [[ ! -e "$run_dir/summary.json" ]]; then
+    echo "$arm lr=$lr seed=$seed failed; see $log" >&2
+    exit 1
+  fi
   echo "done $arm lr=$lr seed=$seed $(date +%s)"
 }
 
 for seed in "${seeds[@]}"; do
-  for lr in "${adam_lrs[@]}"; do run adamw "$lr" "$seed"; done
-  for lr in "${muon_lrs[@]}"; do run gram "$lr" "$seed"; done
+  for lr in "${adam_lrs[@]}"; do
+    run_seed adamw "$lr" "$seed"
+  done
+  for lr in "${muon_lrs[@]}"; do
+    run_seed gram "$lr" "$seed"
+  done
 done
 best="$("$py" "$assets/sweep_report.py" "$out" --best gram)"
 echo "GramMuon's best learning rate on the discovery panel: $best"
-for seed in "${seeds[@]}"; do run cache_async "$best" "$seed"; done
+for seed in "${seeds[@]}"; do
+  run_seed cache_async "$best" "$seed"
+done
 for config in "$out"/*-lr*/; do
   "$py" "$root/audit_verifierfarm_rewards.py" --repo "$data" --panel "$panels/confirmation.jsonl" \
     --extra-rl-panel "$panels/rl-extra.jsonl" --root "$config" > "${config%/}/reward-audit.log"
