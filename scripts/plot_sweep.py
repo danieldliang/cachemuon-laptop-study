@@ -1,7 +1,8 @@
-"""Plot the GRPO learning-rate sweep (graph navigation and scheduling, four seeds per setting).
+"""Plot the GRPO learning-rate sweep on graph navigation and scheduling.
 
   python scripts/plot_sweep.py [--root runs/verifierfarm-sweep] [--out figures/sweep] [--dpi 300]
-Needs matplotlib and numpy. Reads aggregate.json from sweep_report.py and each run's metrics.json.
+The default sweep uses four seeds per setting. The figures use Matplotlib and
+NumPy and read aggregate.json from sweep_report.py plus each run's metrics.json.
 """
 import argparse, json
 from pathlib import Path

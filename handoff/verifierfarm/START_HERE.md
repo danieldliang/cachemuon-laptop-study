@@ -1,38 +1,42 @@
-# GPT-2 Small on VerifierFarm with one H100
+# GPT-2 Small on VerifierFarm
 
-The first stage uses supervised fine-tuning (SFT) to train GPT-2 Small on verified demonstrations. The second runs group relative policy optimization (GRPO) with AdamW, GramMuon and CacheMuon, each starting from the same SFT checkpoint. The branch includes the verifier and the frozen prompt panels.
+We compare AdamW, GramMuon and CacheMuon on arithmetic, graph navigation, program synthesis and scheduling. Each task has a verifier that scores the generated answers. We first fine-tune GPT-2 Small on verified demonstrations, then start each optimizer's group relative policy optimization (GRPO) run from that same model. The verifier and prompt panels are included in this directory.
 
-Use a Linux machine with one NVIDIA H100, a CUDA 12.6-compatible driver, Python 3.11 or 3.12, Bash, `flock` and a C compiler. Allow about 40 GB of writable storage for the default run and its environment. Additional seeds and runs need more space.
+The earlier pilot used three epochs of supervised fine-tuning (SFT) and 32 GRPO updates per optimizer. The launcher defaults below are for the planned longer runs.
 
-## Launch
+## Run on one H100
+
+Use Linux with one NVIDIA H100, a CUDA 12.6-compatible driver, Python 3.11 or 3.12, Bash, `flock` and a C compiler. Allow about 40 GB of writable storage for the environment and default run. More seeds or separate runs need more space.
+
+Run these commands from the project root with internet access on the first setup. `setup` creates `.venv` and installs PyTorch 2.7.1's CUDA 12.6 build. The solver package separately lists CUDA 12.9 or newer for its kernels. `prepare` downloads the pinned GPT-2 Small snapshot and checks the weights.
 
 ```bash
-git clone --branch verifierfarm-grpo --single-branch https://github.com/danieldliang/cachemuon-laptop-study.git
-cd cachemuon-laptop-study
 bash scripts/verifierfarm_h100.sh setup
 bash scripts/verifierfarm_h100.sh prepare
+```
+
+Inside your one-GPU allocation, run the smoke test first. It exercises SFT and all three GRPO optimizers under `runs/verifierfarm-h100/smoke/`. The full run writes alongside that directory. Both stages can run offline after setup and preparation.
+
+```bash
 bash scripts/verifierfarm_h100.sh smoke
 bash scripts/verifierfarm_h100.sh all
 ```
 
-`setup` installs the Python environment. `prepare` downloads the pinned GPT-2 Small snapshot and checks the weights. Both commands need internet access on a fresh machine. Run `smoke` and `all` inside a one-GPU allocation. They can run offline after preparation. The smoke test runs SFT and all three GRPO optimizers under `smoke/`.
+For H100 timings we use the same optimizer implementation and PyTorch build as the earlier asynchronous cache runs. Full solves use the CUDA kernels from `gram-newton-schulz`. Triton compiles the CacheMuon cache check on the GPU. The laptop pilot used the package's plain PyTorch solver, so timing differences across those experiments include both hardware and solver differences. [Pinned revisions](source.json)
 
-GramMuon and CacheMuon use the optimizer code from the `async-gate` H100 runs (commit `11a1b99`). Setup installs the same PyTorch 2.7.1 build for CUDA 12.6. Full solves use the H100 kernels from `gram-newton-schulz`, and Triton compiles the cache gate on the GPU. The laptop pilot used the package's plain PyTorch solver, so compare optimizer timings within each hardware setup.
+## What the default run measures
 
-## Default experiment
+**SFT.** AdamW updates all 124,439,808 parameters on 1,280 verified demonstrations, 320 from each task. Six passes at a batch size of 16 give 480 updates. The loss covers the answer tokens and the end-of-sequence token. We measure that same loss on the discovery panel before and after fine-tuning.
 
-| Stage | Settings |
-|---|---|
-| SFT | All 124,439,808 parameters of pretrained GPT-2 Small. AdamW, 1,280 verified demonstrations across arithmetic, graph navigation, program synthesis and scheduling, batch size 16, six epochs and 480 updates. Answer tokens and EOS contribute to the loss. The discovery panel measures answer-token loss before and after SFT. |
-| GRPO | 500 optimizer updates per arm. Each of 250 rollout batches has four distinct prompts, one from each family. Draw four answers per prompt and take two clipped policy updates against the frozen SFT reference. Evaluate the 96 fixed held-out prompts at 0, 100, 200, 300, 400 and 500 updates. |
-| Arms | `adamw`, `gram`, `cache_async`. CacheMuon uses gamma 5. Add `cache_sync` for the synchronous implementation. |
-| Seeds | The default rollout seed is 73109. With multiple rollout seeds, arm order rotates. The SFT seed and evaluation draws stay fixed. |
+**GRPO.** Each rollout batch has four distinct prompts, one per task. We draw four answers per prompt and take two clipped policy updates per batch using the frozen SFT model as the reference. The default budget is 250 batches, or 500 updates per optimizer. We score the same 96 held-out prompts at 0, 100, 200, 300, 400 and 500 updates.
 
-The first 16 GRPO batches use the pilot prompt order. Later batches draw from a frozen extension with 384 prompts per family, enough for 800 total updates per arm without reusing prompts. The SFT, RL and evaluation sets are disjoint by both ID and prompt text. The arithmetic verifier follows operator precedence in the displayed expression.
+The default optimizers are `adamw`, `gram` and `cache_async`. CacheMuon uses gamma 5. Add `cache_sync` to run its synchronous version. The default rollout seed is 73109. With multiple seeds, the launcher rotates optimizer order. It keeps the SFT seed and the evaluation draws fixed.
 
-The table describes the planned extended runs. The earlier pilot used three SFT epochs and 32 GRPO updates per arm. Changing the SFT seed or budget changes the starting checkpoint.
+The first 16 GRPO batches follow the pilot prompt order. The extension adds 384 prompts per task. Together they cover 800 updates per optimizer before you would have to reuse a prompt. The SFT, RL training and evaluation sets are disjoint by both ID and prompt text. Arithmetic answers follow operator precedence in the displayed expression.
 
-## Change the budget or run stages separately
+## Change the run
+
+To run the two stages separately with the default budget, choose a run directory and use the same settings for both commands.
 
 ```bash
 export RUN_DIR="$PWD/runs/extended-01"
@@ -43,12 +47,23 @@ bash scripts/verifierfarm_h100.sh sft
 bash scripts/verifierfarm_h100.sh rl
 ```
 
-Use `SFT_EPOCHS=3` for the pilot's 240-update SFT recipe. `RL_UPDATES` and `EVAL_EVERY` are measured in optimizer updates and must be even. `SAVE_BATCHES=25` checkpoints every 50 RL updates. Use a fresh `RUN_DIR` for a different design. To reuse a completed SFT checkpoint for another RL budget, set `SFT_DIR=/absolute/path/to/sft` and run the `rl` stage in a new output directory. Set `MODEL_DIR` to an existing pinned pretrained snapshot or `PYTHON` to an existing compatible interpreter. Setup uses `SYSTEM_PYTHON` to create its environment.
+- For the pilot's 240 SFT updates, set `SFT_EPOCHS=3`. Changing the SFT seed or training budget changes the checkpoint that every GRPO run starts from.
+- `RL_UPDATES` and `EVAL_EVERY` count optimizer updates and must be even. `SAVE_BATCHES` counts rollout batches, so the default of 25 saves a checkpoint every 50 updates.
+- Use a fresh `RUN_DIR` when you change the design. To try another RL budget with the same SFT model, set `SFT_DIR` to the completed SFT directory and run the `rl` stage in the new `RUN_DIR`.
+- Set `SYSTEM_PYTHON` to select the interpreter that creates `.venv` during setup. For the later stages, `PYTHON` selects an existing compatible interpreter and `MODEL_DIR` selects a local copy of the pinned snapshot.
 
-## Recovery and results
+## Restart and read the results
 
-To resume an interrupted run, use the original code revision, settings and output directory. SFT resumes after the last saved epoch. GRPO resumes after the last saved rollout batch, restoring the model and optimizer states, including CacheMuon's cached transforms. The launcher locks the run directory while writing. Each rollout has a fixed sampling seed so it can be replayed after an interruption.
+After an interruption, rerun the same command with the original code revision, settings and output directory. SFT restarts after the last saved epoch. GRPO restarts after the last saved rollout batch and restores the model and optimizer states, including CacheMuon's cached transforms. Each rollout has its own sampling seed, so a batch after the checkpoint can be replayed. The launcher holds a lock on the run directory while writing.
 
-- `sft/` contains the loadable SFT model and tokenizer, provenance, training log and rolling checkpoint.
-- `seed-*/<arm>/` contains the final loadable policy, rolling checkpoint, per-update metrics, sampled training completions and held-out completions. Intermediate evaluations are named `eval-000100.json`, etc. The final evaluation is `heldout.json`.
-- `RESULTS.md` compares the optimizers. `aggregate.json` contains the evaluation curves for each seed, and `verifier-audit.json` records the independent reward replay. For review, share these three files along with each seed's `design.json`.
+The launcher writes these files under `RUN_DIR` (default `runs/verifierfarm-h100/`).
+
+| Path | Contents |
+| --- | --- |
+| `sft/` | Loadable model and tokenizer, checkpoint provenance, training log and rolling checkpoint |
+| `seed-*/<arm>/` | Final loadable policy, rolling checkpoint, per-update metrics, sampled training answers and held-out answers. Intermediate evaluations use names such as `eval-000100.json`. The final evaluation is `heldout.json`. |
+| `RESULTS.md` | Side-by-side optimizer comparison |
+| `aggregate.json` | Evaluation curves for each seed |
+| `verifier-audit.json` | Independent replay of the recorded rewards |
+
+When sharing the comparison, include the aggregate curves, reward audit and each seed's `design.json` alongside `RESULTS.md`. The design files record the settings used for each run.

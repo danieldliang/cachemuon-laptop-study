@@ -1,139 +1,100 @@
-# GramMuon vs CacheMuon: GPT-2 Small on an H100
+# GramMuon and CacheMuon on one H100
 
-Two GPT-2 Small (124M) runs on OpenWebText, each with 30,520 steps of 32 × 1,024 tokens (**1,000,079,360 tokens**). **Neither run has been started, and this code has not yet been run on CUDA or an H100.**
+Aiden Zhang and Daniel Liang
 
-Authors: Aiden Zhang and Daniel Liang. The earlier RTX 4070 laptop study, including its code, results and midterm report, is at commit [`6ee15f5`](https://github.com/danieldliang/cachemuon-laptop-study/tree/6ee15f5).
+We use GPT-2 Small to study when it's worth reusing a matrix transform. In pretraining, we compare GramMuon with two versions of CacheMuon on OpenWebText. Both CacheMuon versions use the same rule for reusing a transform. They differ in how often the CPU waits for the GPU. In post-training, we compare optimizers by how often the model produces an answer that passes a verifier.
 
-## VerifierFarm SFT and GRPO on one H100
+## VerifierFarm post-training
 
-The VerifierFarm launcher fine-tunes GPT-2 Small on demonstrations that pass the verifier. AdamW, GramMuon and CacheMuon then start GRPO from the same checkpoint. The default run uses 480 SFT updates and 500 GRPO updates per optimizer with one rollout seed. [Setup, launch and restart instructions](handoff/verifierfarm/START_HERE.md)
+We fine-tune pretrained GPT-2 Small on verified demonstrations, then start AdamW, GramMuon and CacheMuon from that same checkpoint for group relative policy optimization (GRPO). The default is 480 supervised updates followed by 500 GRPO updates per optimizer with one rollout seed. The run guide covers setup, a short smoke test, checkpoint recovery and scoring. [Run VerifierFarm](handoff/verifierfarm/START_HERE.md)
 
-## The two runs
+## OpenWebText pretraining
 
-Muon updates the 48 attention and MLP matrices. AdamW updates the remaining parameters (embeddings and layer norms).
+Each full configuration calls for a 124M-parameter model and 30,520 steps. A step uses one batch of 32 sequences of 1,024 tokens, giving **1,000,079,360 tokens per run**. There are no completed H100 pretraining logs in this repository. The BF16 solver kernels still need verification with PyTorch 2.7.1 for these runs.
 
-| | GramMuon (`gram_bf16`) | CacheMuon (`cache_bf16`) |
+| Configuration | Update on the 36 rectangular matrices | When the CPU waits for cache checks |
 | --- | --- | --- |
-| Follows | [Gram Newton-Schulz blog](https://dao-lab.ai/blog/2026/gram-newton-schulz/) | [CacheMuon paper](https://arxiv.org/html/2606.16371v1) |
-| Newton-Schulz precision | **BF16** | **BF16**, including cached transforms |
-| 36 rectangular matrices | Gram Newton-Schulz at every step | Cached transform, refreshed with the same solver when the residual exceeds gamma = 5 |
-| 12 square matrices | Standard Newton-Schulz | Standard Newton-Schulz, no cache |
+| [GramMuon](configs/h100/gram_bf16.json) | Run Gram Newton-Schulz at every step. | No cache checks. |
+| [CacheMuon](configs/h100/cache_bf16.json) | Reuse the cached transform when its residual is at most 5. Otherwise solve again. | Once after queuing the checks and the work that can proceed without them. |
+| [CacheMuon, synchronous](configs/h100/cache_sync_bf16.json) | Same update as CacheMuon. | Once per check. |
 
-Both runs use:
+All three use standard Newton-Schulz on the 12 square matrices, without caching. That accounts for all 48 attention and MLP weight matrices. AdamW updates the embeddings, biases and layer norms.
 
-- **Solver:** the official [`gram-newton-schulz`](https://github.com/Dao-AILab/gram-newton-schulz) package, version 0.1.6, with its CUDA kernels and `torch.compile` turned off. It uses five iterations, epsilon = 1e-7, and PolarExpress coefficients with a 1.05 safety factor on every matrix. Rectangular solves restart once, after iteration 2. Momentum is normalized in FP32 before the cast.
-- **Optimizer settings (CacheMuon paper, Table 5):** Muon lr 0.001, EMA momentum 0.95 and weight decay 1e-4; AdamW lr 0.002, betas (0.9, 0.999) and weight decay 1e-4. Learning rates stay constant for 40% of steps, then decay linearly to 5%.
-- **Training:** seed 42, full batches of 32 (no gradient accumulation), BF16 autocast for forward and backward passes, TF32 disabled, and `torch.compile` only for CacheMuon's cache check on CUDA (see Timing). Autocast keeps some operations in FP32. Weights, gradients, momentum and AdamW state are FP32. CacheMuon computes its residual's Gram product in BF16 and the norm in FP32. The `_bf16` in the config names covers both autocast and Newton-Schulz.
+We use five solver iterations, epsilon 1e-7 and PolarExpress coefficients with a 1.05 safety factor. On rectangular matrices we restart once, after iteration 2. We normalize momentum in FP32 before casting to BF16. Muon uses a learning rate of 0.001 and EMA momentum of 0.95. AdamW uses 0.002 and betas of (0.9, 0.999). Both have weight decay 1e-4. Following Table 5 of the CacheMuon paper, the learning rates stay flat for the first 40% of training, then decay linearly toward 5% of their starting values.
 
-### Interpreting the comparison
+Seed 42, zero dropout and a full batch per update are common to all three configs. The forward pass and loss use BF16 autocast, which keeps some operations in FP32. Backpropagation follows those forward dtypes. Parameters, gradients, momentum and AdamW state are FP32. The solver and cached transforms are BF16. For the residual, CacheMuon computes the Gram product in BF16 and its norm in FP32. We disable TF32. See the [trainer](cachemuon/train_long.py) and [optimizer](cachemuon/optimizers.py).
 
-- **The configured algorithms differ only in caching.** Each method has one seed, so small loss differences may still be noise.
-- **Newton-Schulz uses BF16, which is a deviation from the blog.** The blog's final algorithm and the package use FP16. The CacheMuon paper says its GPT-2 runs use BF16, but does not separately give the precision of Newton-Schulz or its cached transforms. The package has no precision option, so `cachemuon/optimizers.py` replaces `torch` inside the package's solver module with a stand-in whose `float16` is BF16. The installed package files are not changed. **The package's CUDA kernels have not been run in BF16 here.**
-- **The package does not return CacheMuon's transform.** `cachemuon/optimizers.py` wraps the package's `mm` function to save the two Q matrices it multiplies into X, then multiplies them together. This uses private parts of the package, so keep the version pinned. The multiplication and the cache checks use plain PyTorch, not the package's kernels. **This can make caching look less useful**, because only the full solves use the faster kernels.
-- **The paper is inconsistent about the restart.** Its main text (Section 3.1) restarts after iteration 2, as the blog and its released code do. Its appendix pseudocode, with S = {2}, restarts before iteration 2. This code follows the main text.
-- **Standard Newton-Schulz without caching on square matrices is a deviation from the CacheMuon paper.** The blog also uses standard Newton-Schulz on square matrices.
-- **GramMuon uses the blog's solver and GPU kernels, not its full training and performance setup.** It does not use batching across layers, `torch.compile`, separate Q/K/V updates, or learning-rate scaling. Its timings do not represent the blog's optimized implementation.
-- `hits` and `probes` count rectangular matrices only. `flops` uses the paper's formula, which counts identity products that the solver skips; it is not a hardware measurement.
-- **Data sampling follows the paper's description:** each batch has 32 independent, uniformly random, contiguous 1,024-token windows from the full 9.0B-token OpenWebText training file. Windows can overlap, so the 1B training tokens are not all unique (946.5M distinct positions; 5.4% repeats). The paper does not give its sampling seed, exact train/validation split or training-data size, so this matches its method, not its exact data.
+### Run pretraining
 
-## Running
-
-Run all commands from the repository root.
-
-> **This setup needs more storage than the laptop study.** The dataset is now about **18 GB on disk**, up from 2 GB. Have at least **40 GB of free disk space** before downloading it: 18 GB for data, about 12 GB for the nine snapshots across the three full runs, plus logs and some spare. Use a local SSD or NVMe drive if possible, because random reads can be slow on network storage. That would add to wall time, not `step_seconds`.
->
-> **This does not require 18 GB more RAM, and GPU memory use does not change.** The file is memory-mapped, so only the parts being read are loaded. The operating system may use spare RAM to cache the file, and can free that memory when needed.
-
-1. **Install:** on Linux, install PyTorch first, then run `pip install -r requirements.txt --no-build-isolation`. Check that the PyTorch build supports the NVIDIA driver. The package also lists **CUDA 12.9 or newer** and an H100, B200 or B300 as requirements; **this has not been tested with PyTorch 2.7.1 here**.
-2. **Prepare the data:** `python -m cachemuon.prepare_openwebtext`. This downloads the full tokenized dataset (**about 18 GB**) with `curl` and verifies its SHA-256. It needs no GPU, so run it before paying for GPU time if possible. Run the same command again to resume an interrupted download.
-3. **Run the preflight.** It runs a 20-step smoke test of GramMuon, CacheMuon and CacheMuon without the async gate, and stops with an error unless all three have the same step-0 validation loss and step-1 training loss. It also prints each full run's estimated time, from the step times after 10 warm-up steps, and peak memory. **Check that the total fits the allocation before continuing.**
+1. On Linux, install PyTorch 2.7.1 with a CUDA build compatible with your driver. From the repository root, run `python -m pip install -r requirements.txt --no-build-isolation`. The solver package lists CUDA 12.9 or newer and an H100, B200 or B300. Check the GPU model, available disk space and whether another job is using the GPU. The launcher leaves those checks to you.
+2. Run `python -m cachemuon.prepare_openwebtext`. It uses `curl` to download about 18 GB of tokens and verifies both files against their SHA-256 hashes. You can do this on CPU before your GPU allocation. Rerun the command to resume an interrupted download or verify files after copying them. The trainer reads local files and checks their sizes only.
+3. Run the preflight below. It moves earlier smoke-run directories aside, trains each config for 20 steps and checks that all three have identical step-0 validation loss and step-1 training loss. It reports peak GPU memory and estimates the full runs' wall time from the last ten steps and validation overhead. CacheMuon's hit rate can change during training, so leave room in the allocation.
 
    ```sh
    scripts/preflight_h100.sh
    ```
 
-4. **Start the three full runs, one after the other:**
+4. Launch the full configs in order. The script stops at the first failure.
 
    ```sh
    scripts/run_h100.sh configs/h100/gram_bf16.json configs/h100/cache_bf16.json configs/h100/cache_sync_bf16.json
    ```
 
-The launcher runs the configs in order and stops at the first failure. **It does not check the GPU model, whether other jobs are using the GPU, or disk space, so check these first.** The trainer checks only the size of both data files. The download step verifies their SHA-256; run that command again to recheck them, for example after copying the data to another machine. Training never downloads data.
+Allow **40 GB of free disk space** for the data, nine snapshots (about 12 GB budgeted), logs and headroom. A local SSD helps with random reads. The trainer memory-maps the token files, so the full 18 GB stays on disk and only the needed pages enter RAM. The OS can reclaim cached pages. This adds no GPU memory requirement. Slow storage shows up in wall time, outside the timed training step.
 
-**There is no pause, resume or crash recovery. If a run stops, it must start over.** To protect earlier results, the trainer refuses to start if the run directory already has a `metrics.jsonl`. Move or delete that directory before running the config again, including smoke tests. If the first of two runs finished and the second stopped, launch only the second config again.
+### Data and validation
 
-### Snapshots
+Each training batch draws 32 independent contiguous windows from the full 9.0B-token OpenWebText training file, uniformly and with replacement. The windows overlap. For the configured steps we count about 946.5M distinct input positions, or 5.4% repeats. The paper describes this sampling method but doesn't specify its sampling seed, exact split or training-set size. Our batches therefore won't reproduce its exact data. [Data revision and checksums](data/openwebtext_manifest.json)
 
-List the steps to save in a config's `snapshot_steps`. A snapshot is saved after that step's update, so step numbers must be between 1 and `steps`. **No other model weights are saved**, including the best ones. The three full configs list step 30,520, so each saves its final weights.
+Batches depend on the fixed data seed and step number. To check your NumPy sampler, compare the output of the following command with `sampling_sha256` in the manifest. It covers the starting positions for all 30,520 batches.
 
-Both full CacheMuon runs save snapshots at **steps 3,000, 15,000, 27,500 and 30,520**, for example `runs/h100/cache_bf16/snapshots/step_003000.pt`. GramMuon saves only step 30,520. The smoke tests save none.
+```sh
+python -c "from cachemuon.data import sampling_sha256; print(sampling_sha256())"
+```
 
-Each snapshot has the model weights, Muon state (momentum, **BF16 cached transforms**), AdamW state, step and config. It does not include hit or FLOP totals, so a later run starts those from zero. Batches depend only on the step, so this is enough for a later script to continue training from that point. Wall time includes saving them; `total_training_seconds` does not.
+The trainer builds the model before the optimizers. Compare starting losses on the same hardware and software. A mismatch can flag a difference in the data or initialization. Equal losses alone can't prove every weight and input matches. The code doesn't force deterministic GPU kernels, so investigate even small differences.
 
-Snapshots are starting points for later async, fused-kernel and branch-prediction timing runs. Those scripts do not exist yet, and the trainer cannot start from a snapshot. Load one with `torch.load(path, map_location='cpu', weights_only=True)`, then load `model`, `muon` and `adamw` with `load_state_dict`. The next batch is `batch_starts(step)`.
+At each evaluation we reuse 25 batches of 8 sequences from the first million validation tokens, for 204,800 tokens per evaluation. The paper also uses 25 batches, but gives no batch size and uses a different split. Our comparison notes list **3.230** as a reference loss. We couldn't locate it in the paper's text or tables. Confirm its source and whether it refers to best or final loss before citing it. Small differences across splits are hard to interpret. For our runs, both `best.val_loss` and `final_val_loss` are in `summary.json`.
 
-Each snapshot is about 1.1 GiB. Make sure there is enough disk space for them, and that every step in `snapshot_steps` is between 1 and `steps`. Other values are ignored without a warning. Copy `snapshots/` off a rented machine before deleting it.
+### Snapshots and restarts
 
-### Logs
+A stopped pretraining run starts over. The trainer won't start in a directory containing `metrics.jsonl`. Move the interrupted run aside and relaunch just that config. The same guard applies to smoke runs. VerifierFarm has its own restart support.
 
-Each run directory has a `metrics.jsonl` with one row per training step, including:
+A pretraining snapshot records the step, config, model, AdamW state and Muon state, including momentum and BF16 cached transforms. GramMuon saves only step 30,520. Both CacheMuon configs save steps 3,000, 15,000, 27,500 and 30,520. Smoke runs save none. Only the steps listed in `snapshot_steps` produce weights, so the best-validation weights are saved only if that step is listed. Use step numbers from 1 through `steps`, inclusive. The trainer silently ignores out-of-range values. Each snapshot is about 1.1 GiB. Copy the ones you need off a rented machine before releasing it.
 
-| Field | Meaning |
+We save snapshots for follow-up timing experiments with asynchronous decisions, fused kernels and branch prediction. There's no runner here to launch those experiments from a snapshot. For a separate script, load the training state with `torch.load(path, map_location="cpu", weights_only=True)` and restore `model`, `muon` and `adamw` with `load_state_dict`. After the saved update, the next windows come from `batch_starts(step)`. Hit and FLOP totals start over because the snapshot omits those counters. Saving counts toward wall time.
+
+### Reading a run directory
+
+| File | What to look for |
 | --- | --- |
-| `step_seconds` | Time for the forward and backward passes and both optimizers, with the GPU synchronized before and after |
-| `loss` | Training loss for the batch, before that step's update |
-| `muon_ms`, `adamw_ms`, `optimizer_interval_ms` | Muon, AdamW and combined time within that step, from GPU events |
-| `hit_rate` | Cache hits divided by cache checks in this step |
-| `cumulative_hit_rate`, `hits`, `probes` | Hit rate, cache hits and cache checks for the run so far |
-| `total_training_seconds` | Sum of `step_seconds` so far, excluding data loading, validation and snapshots |
-| `total_wall_seconds` | Elapsed time so far, including setup, data loading, validation and snapshots |
+| `metrics.jsonl` | One row per update. `loss` is the batch loss before the update. `step_seconds` covers forward, backward and both optimizers, with GPU synchronization at both ends. GPU events give `muon_ms`, `adamw_ms` and the combined `optimizer_interval_ms`. |
+| `matrix_metrics.jsonl`, `matrices.json` | One row per step with 48 matrix entries in matching order. The matrix list gives names and shapes. Group by shape and `result` when comparing timings. |
+| `validation.json` | Step 0, then every 100 steps (10 in smoke runs), and the final step. |
+| `summary.json` | Written on completion. Includes config, best and final validation loss, hit and FLOP totals, peak memory, total times, GPU model and PyTorch/CUDA versions. |
+| `console.log` | The same progress printed to the terminal every ten steps, plus final times. |
 
-A hit rate is `null` (`None` on the console) when no cache was checked: every GramMuon step and CacheMuon's first step. After that, CacheMuon checks 36 matrices per step.
+`hit_rate` is the fraction of checks that hit on that step. `hits`, `probes` and `cumulative_hit_rate` are totals and rate to date. A step with no checks has a null hit rate (`None` in the console). This includes all GramMuon steps and CacheMuon's first step. CacheMuon then checks 36 rectangular matrices per step. `total_training_seconds` sums the timed steps. `total_wall_seconds` also includes setup, data reads, validation and snapshot writes. Training stops on nonfinite training or validation loss. There is no separate gradient check in this trainer.
 
-`matrix_metrics.jsonl` also has one row per step, with a list entry for each of the 48 matrices. `matrices.json` gives their names and shapes.
+Matrix results are `standard` for square matrices, `gram` for a GramMuon solve, and `fresh` for CacheMuon's initial solve before it has a transform. A `hit` reuses the transform. A `miss` includes the failed check, solve and new transform. Matrix `ms` covers the check and solve work that applies to that result. It excludes momentum, the weight update and the explicit wait for residuals. That wait is included in `muon_ms`. GPU events can include idle time while the host queues work. Compare like shapes after warm-up, keeping in mind that all `fresh` timings come from step 1 and a run with no misses has no miss timing to report.
 
-| Field | Meaning |
-| --- | --- |
-| `result` | `hit`, `miss`, `fresh` (CacheMuon's first solve), `gram` (GramMuon's solve) or `standard` (square matrices) |
-| `ms` | Time for the cache check (if any) plus the solve. Excludes momentum, weight updates and CacheMuon's wait for the residuals. |
-| `residual` | Cache-check residual, or `null` when there was no check. NaN and infinite residuals count as misses and are written as `NaN` and `Infinity`. Python can read these, but strict JSON parsers cannot. |
+The logged `residual` is null if there was no check. NaN and positive infinity count as misses. Python's JSON reader accepts the resulting `NaN` and `Infinity` literals, but strict JSON readers reject them.
 
-A `miss` includes the failed check, the solve and the new transform, but not the wait for the residuals. A `fresh` solve has no check, and a `gram` solve has neither a check nor a transform. GPU event times include any idle time while the GPU waits for the host. Compare results within the same shape, and exclude warm-up steps; every `fresh` solve is in step 1. If CacheMuon never misses, there is no miss time to report.
+### Limits of the comparison
 
-Validation loss is in `validation.json`, every 100 steps (every 10 in smoke tests) and at step 0. `summary.json` is written when a run finishes. It has the config, total times, hits, probes, FLOPs, peak memory, final and best validation loss, and the GPU, PyTorch and CUDA versions. To get times per result or shape, group the entries in `matrix_metrics.jsonl`. The trainer stops if the training or validation loss is NaN or infinite. It does not check gradients separately.
+- **Precision and solver.** The Gram Newton-Schulz blog and package use FP16. The CacheMuon paper specifies BF16 for GPT-2 without giving the Newton-Schulz or cached-transform dtype separately. We use BF16 for both. Since version 0.1.6 has no precision switch, we substitute BF16 for the solver module's `torch.float16` in memory. Its installed files stay intact. We also wrap its private matrix multiply to capture the two Q factors and multiply them to recover the cached transform. Keep the package version pinned. The paper's main text (§3.1) and the blog implementation restart after iteration 2. The paper's appendix pseudocode restarts before it. We follow the main text. Our standard solve on square matrices follows the blog and differs from the CacheMuon paper.
+- **Hit rate and loss.** The paper reports a 45% hit rate for GPT-2 Small. It gives no square-matrix exception, so its denominator may differ from our 36 rectangular checks. If our rate comes out lower, inspect `residual` by shape. One hypothesis is that rounding a cached Q to BF16 raises its residual when Q has large gain along near-zero directions. That would affect CacheMuon alone. We compare caching at this precision, with only one training seed per method. Small loss gaps may be noise.
+- **Timing.** Full solves use the package's CUDA kernels. Recovering the transform and checking the cache use PyTorch, which can make caching look less favorable. The package solver runs without `torch.compile`. On CUDA we compile just the normalization, `Q @ X` and residual check, without CUDA graphs. First use includes compilation time. Rounding near the threshold can change a hit into a miss or vice versa. To disable it, set `COMPILE = False` in `cachemuon/optimizers.py`. To measure just the cost of waiting, compare the two CacheMuon configs with the same compile setting. Earlier synchronous timings also used an uncompiled check and can't isolate the effect of waiting. The GramMuon baseline uses the blog's solver and kernels but omits cross-layer batching, full optimizer compilation, separate Q/K/V updates and learning-rate scaling. Its time doesn't represent the blog's optimized implementation.
+- **FLOP counts.** These are formula estimates. They count identity products the package skips and give no credit for symmetric kernels. Using standard Newton-Schulz on square matrices gives about **35.52 PFLOPs** for the full GramMuon run and **0.02328 PFLOPs** for the 20-step smoke run. The paper's **37.18 PFLOPs** matches using Gram Newton-Schulz on all 48 matrices. If the full-run total matches that number, check how square matrices were counted and look for `standard` in their logs. The total alone can't identify which kernels actually ran. [FLOP formulas](cachemuon/flops.py)
 
-The console and `console.log` show progress every 10 steps, plus the total times when a run finishes.
+## Plotting and sources
 
-### Checking the results
+The plotting scripts use NumPy and Matplotlib and read the run logs. For pretraining, `python scripts/plot_hero.py` reads the three configs' outputs under `runs/h100/`. For GRPO it reads the first seed directory by name under `runs/verifierfarm-hero/`. Its labels assume the default 500 updates and 96 held-out prompts. To use that layout, export `RUN_DIR="$PWD/runs/verifierfarm-hero"` before launching the default VerifierFarm run. The figures go to `figures/hero/`.
 
-- **Validation loss:** each validation uses **25 batches** of 8 sequences × 1,024 tokens (204,800 tokens), with the same samples every time and in both runs. The paper also uses 25 batches, but does not give their batch size, and its validation split differs. The reference loss for comparison is **3.230**. This value is not in the paper's text or tables as checked here, so confirm its source and whether it is a best or final loss before citing it. Compare it with the matching value: `best.val_loss` or `final_val_loss` in `summary.json`. Because the splits differ, small gaps from 3.230 are not meaningful.
-- **Same data and initialization:** both runs use seed 42, build the model before the optimizer, and use no dropout. Training batches depend only on the fixed data seed, the step and the verified data files. `tests.test_data` also checks a hash of all 30,520 batches' starting positions, so a NumPy version that samples differently is caught. Before comparing results, check that both runs have **exactly the same step-0 validation loss** (first entry in `validation.json`) and **step-1 training loss** (`loss` in the first row of `metrics.jsonl`, measured before any update). The smoke tests can check this first. Use the same machine and software. The code does not force deterministic GPU kernels, so a tiny difference could come from the GPU, but investigate any mismatch before comparing the runs. Matching losses are a check, not proof that all the data and weights match.
-- **Hit rate:** the paper reports **45%** for GPT-2 Small. It does not describe an exception for square matrices, so its rate may include them; ours covers only the 36 rectangular matrices. The two rates may not be directly comparable. If ours is far below 45%, **check BF16 cached transforms first**: the transform Q can have a large gain on near-zero directions, so rounding it to BF16 may raise residuals. This is a hypothesis. It directly affects only CacheMuon, because GramMuon has no cache, so it is **not** a shared effect that cancels out. The comparison is still valid for CacheMuon with BF16 caching. Check `residual` in `matrix_metrics.jsonl`.
-- **Timing:** these are not best-case times. Full solves use the package's CUDA kernels, but cache checks use plain PyTorch. Kernels may be compiled the first time they are used, so leave out warm-up steps. On CUDA, CacheMuon's cache check (normalize, `Q @ X` and the residual) is compiled with `torch.compile`, without CUDA graphs, to cut kernel launches. Nothing else is compiled, and its first steps include compile time. Compiled rounding can differ slightly from the uncompiled check, so a residual very close to gamma could switch between hit and miss. Set `COMPILE = False` in `cachemuon/optimizers.py` to turn it off. Both runs record GPU events for each matrix, and synchronize the GPU at the start and end of each step's timed section. **Only CacheMuon waits for the residuals.** It queues all its cache checks, then the square-matrix and other updates that need no decision, and waits once per step before handling hits and misses. That wait is part of `muon_ms`, not per-matrix `ms`. To time it without this async gate, set `"async_gate": false` in the config (as in `configs/h100/smoke_cache_sync_bf16.json`): it then waits at each check, like the H100 results from `8566e59`, and gives the same updates. Don't compare `8566e59`'s timings with either setting, since it also ran without `torch.compile`; for a fair comparison, run both settings on the same code.
-- **FLOPs:** for the full GramMuon run, the last row's `flops` in `metrics.jsonl` (also in `summary.json`) should be about **35.52 PFLOPs** (3.552e16). This uses the paper's formulas with standard Newton-Schulz on square matrices. The paper reports **37.18 PFLOPs**, which matches using Gram Newton-Schulz on all 48 matrices. **If our total is 37.18, square matrices are being counted as Gram.** A 20-step GramMuon smoke test should total about 0.02328 PFLOPs (2.328e13). The formulas do not count savings from the symmetric kernels. This checks the FLOP accounting, not which kernels ran; also check that square matrices have `standard` results in `matrix_metrics.jsonl`.
+The separate learning-rate sweep uses graph navigation and scheduling. It selects rates on the discovery panel and reports performance on the held-out panel. After the sweep writes `aggregate.json`, run `python scripts/plot_sweep.py` to plot the results from `runs/verifierfarm-sweep/`. [Sweep launcher](scripts/verifierfarm_sweep.sh)
 
-## Layout
-
-| Path | Purpose |
-| --- | --- |
-| `cachemuon/optimizers.py` | GramMuon and CacheMuon, built on the package |
-| `cachemuon/flops.py` | FLOP formulas for the logs |
-| `cachemuon/train_long.py` | Trainer, including snapshots |
-| `cachemuon/model.py` | GPT-2 model built from `nn.TransformerEncoderLayer` |
-| `cachemuon/data.py`, `data/openwebtext_manifest.json` | Random-window sampling and expected file and sampling hashes |
-| `cachemuon/prepare_openwebtext.py` | Dataset download and verification |
-| `scripts/run_h100.sh` | Launcher |
-| `scripts/preflight_h100.sh`, `scripts/preflight_check.py` | Tests, smoke runs, matching-start check and time estimate before the full runs |
-| `configs/h100/` | Three full-run and three smoke-test configurations (the `cache_sync` ones turn off the async gate) |
-| `runs/` | Training output, created when a run starts |
-
-## Sources
-
-- [Muon, Jordan et al.](https://kellerjordan.github.io/posts/muon/)
-- [Gram Newton-Schulz, Zhang et al.](https://dao-lab.ai/blog/2026/gram-newton-schulz/) and its [released code](https://github.com/Dao-AILab/gram-newton-schulz)
-- [CacheMuon, Dev et al., arXiv:2606.16371v1](https://arxiv.org/html/2606.16371v1)
-- [The Polar Express, Amsel et al.](https://arxiv.org/abs/2505.16932)
-- [nanoGPT](https://github.com/karpathy/nanoGPT) (the previous model, still in git history)
-- [OpenWebText tokens](https://huggingface.co/datasets/alexkstern/owt-gpt2bpe-9B), revision `83e92a4ee6b760eba605a1410b2b373fab89883a`
-
-See [THIRD_PARTY.md](THIRD_PARTY.md) and the nanoGPT MIT license in [NANOGPT_LICENSE](NANOGPT_LICENSE).
+- [Muon](https://kellerjordan.github.io/posts/muon/)
+- [Gram Newton-Schulz](https://dao-lab.ai/blog/2026/gram-newton-schulz/) and [the solver package](https://github.com/Dao-AILab/gram-newton-schulz)
+- [CacheMuon](https://arxiv.org/html/2606.16371v1) and [The Polar Express](https://arxiv.org/abs/2505.16932)
+- [OpenWebText tokens](https://huggingface.co/datasets/alexkstern/owt-gpt2bpe-9B)
+- [Third-party code and licenses](THIRD_PARTY.md)

@@ -1,7 +1,8 @@
-"""Plot the H100 hero runs: three GPT-2 Small pretraining runs and three GRPO runs.
+"""Plot the three H100 pretraining runs and the default VerifierFarm comparison.
 
   python scripts/plot_hero.py [--runs runs] [--out figures/hero] [--dpi 170]
-Needs matplotlib and numpy. Reads only the JSON logs, not the weights.
+Requires Matplotlib and NumPy. Reads JSON logs under h100/ and verifierfarm-hero/
+in the runs directory. For GRPO, the plots use the first seed directory by name.
 """
 import argparse, json, textwrap
 from pathlib import Path
