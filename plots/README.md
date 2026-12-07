@@ -1,33 +1,27 @@
-# Regenerate the mid-term report plots
+# Mid-term report plots
 
-This standalone package contains the plotting code and the measured data for both figures in the humanized mid-term report. It needs Python 3.10 or newer and Matplotlib. It does not need PyTorch, a GPU, checkpoints, or the training dataset, and it never resumes training.
+The two figures use the same recorded validation losses as the Word report. Python 3.10 or newer, Matplotlib and the included CSVs are enough to redraw them on a CPU. The script reads those measurements without starting or resuming training, so you can run it without PyTorch, a GPU, checkpoints or the training dataset.
 
 ## Run
 
-Extract the ZIP, open a terminal in this folder, and run:
+Open a terminal in this folder. If you downloaded the ZIP, extract it first.
 
-```powershell
+```sh
 python -m pip install -r requirements.txt
 python plot_report.py
 ```
 
-On Windows, `py` can replace `python` if that is your Python launcher.
+On Windows, you can use `py` in place of `python`. The script reads `data/` and writes each figure to `generated/` as a 200 dpi PNG, a PDF and an editable SVG. Both folders are relative to the script. Use `--output-dir my_plots` to write elsewhere or `--data-dir PATH` to read another set of CSVs with the same columns. Relative paths in those flags start from your terminal's current folder.
 
-The `generated` folder receives each figure as PNG (200 dpi), PDF, and editable SVG. To choose a different destination:
+## Reading the figures
 
-```powershell
-python plot_report.py --output-dir my_plots
-```
+- **Tiny Shakespeare.** In the BF16 pilot, we evaluated five optimizer settings at steps 0, 50 and 100. Each point is the mean validation loss across seeds 17, 29 and 43. The shading spans one sample standard deviation above and below the mean. The lines join the three measured points. We skipped validation between them, and 100 steps is too short to assess convergence. The CSV has one row per optimizer setting, seed and evaluation. [Pilot measurements](data/pilot_validation.csv)
+- **OpenWebText.** The last GramMuon validation loss was 3.770437002 at step 10,200 (334,233,600 tokens). We trained for another 82 steps before pausing at step 10,282 (336,920,576 tokens), so the curve ends before the last checkpoint. The CSV contains one row per evaluation from this single, unfinished baseline. A billion-token optimizer comparison still requires completed runs for the baseline and the other methods. [Baseline measurements](data/openwebtext_validation.csv)
 
-The script also accepts `--data-dir PATH` for compatible CSV inputs. Paths passed on the command line are relative to the terminal's current folder; the default data/output paths are relative to the script.
+Read the figures separately because the datasets and precision policies differ. Both CSVs retain the full precision of the recorded losses. The data record lists the source files and SHA-256 checksums for the sources and the exported CSVs. [Data record](data/provenance.json)
 
-## What each figure shows
+## Figure appearance
 
-- **Figure 1:** The original BF16 Tiny Shakespeare pilot. Five methods, seeds 17/29/43, and only three measured validation points per run: steps 0, 50, and 100. Curves show the mean and shading shows plus/minus one sample standard deviation (ddof=1) across seeds. Lines connect measurements; they do not imply intermediate evaluations or completed convergence.
-- **Figure 2:** The partial OpenWebText GramMuon baseline. Validation ends at step 10,200 (334,233,600 tokens), NLL 3.770437002. Training was paused at checkpoint step 10,282 (336,920,576 tokens); that checkpoint has no additional validation point. This is one unfinished baseline, not a comparison of methods or a completed billion-token run.
+The pilot figure follows the report's Matplotlib styling. We used ReportLab for the OpenWebText figure in the Word report. The Matplotlib version uses the same values and axis limits, though the typography can differ. The requirements file pins the Matplotlib version we used. Fonts can still render differently across operating systems.
 
-The data are the same observations used in the Word report. Figure 1 follows the original Matplotlib styling. Figure 2 uses Matplotlib here instead of the ReportLab renderer used in the Word report, so its typography may differ while the values and axis limits match. The experiments use different precision policies and datasets and should be interpreted separately.
-
-`data/pilot_validation.csv` has one row per method/seed/evaluation. `data/openwebtext_validation.csv` has one row per measured baseline evaluation. Full-precision numeric values are retained. `data/provenance.json` records source paths and SHA-256 hashes for the source files and exported CSVs. These are frozen snapshots of existing measurements, not newly run experiments.
-
-Edit `METHODS`, colors, figure sizes, labels, and axis limits in `plot_report.py` to customize the appearance. Matplotlib is pinned to the version used to check this package; exact font rendering can vary across operating systems.
+To change the appearance, edit the `METHODS` list, colors, figure sizes, labels or axis limits in `plot_report.py`.

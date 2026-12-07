@@ -1,66 +1,51 @@
-# CacheMuon on a Native Laptop GPU
+# CacheMuon on a laptop GPU
 
-A PyTorch implementation and experimental study of naive CacheMuon, GramMuon, standard Muon, and PolarExpress, with a fused CUDA residual check, grouped asynchronous cache decisions, and crash-safe checkpoint recovery.
+Aiden Zhang and Daniel Liang · October–November 2026
 
-**Status: paused and unfinished.** The 15 short Tiny Shakespeare pilot runs and controlled optimizer benchmarks finished. The longer OpenWebText GramMuon baseline reached **336,920,576 tokens (step 10,282)**; its latest validation is **3.770437 NLL at 334,233,600 tokens (step 10,200)**. No required billion-token run is complete, and the other five planned cases have not started. This is not an exact reproduction of the paper or evidence of a reliable end-to-end training speedup.
+We wanted to know whether reusing a matrix transform would make Muon cheaper to run on an RTX 4070 Laptop GPU. CacheMuon checks whether the previous transform still works for the current update. A cache hit saves a fresh solve, but we pay for the check either way.
 
-Authors: Aiden Zhang and Daniel Liang. Measurements were collected in October-November 2026. Publication snapshot: November 29, 2026.
+**The study is paused.** We finished the Tiny Shakespeare pilot and the optimizer benchmarks. On OpenWebText, we paused the GramMuon baseline at step **10,282** (336,920,576 tokens). Our last validation was at step **10,200**, with **3.770437 NLL**. We hadn't started the other five runs.
 
-## Report and figures
+[Mid-term report](reports/midterm_report.pdf) · [Word version](reports/midterm_report.docx) · [Results](results/)
 
-- [Humanized mid-term report (PDF)](reports/midterm_report.pdf)
-- [Editable report (Word)](reports/midterm_report.docx)
-- [Standalone plotting code and data](plots/)
-- [Measured results](results/) and [partial OpenWebText history](study/runs/gram_mixed/validation.json)
+## What we found
 
-![Tiny Shakespeare pilot validation](figures/validation.png)
+We trained GPT-2 Small for 100 steps on Tiny Shakespeare with five optimizer settings and seeds 17, 29, and 43. CacheMuon barely reused its transform. At γ = 2 it had zero hits across all three seeds. At γ = 5 it had 21 hits in 14,256 checks, all on seed 43. [Pilot results](results/)
 
-The pilot uses seeds 17, 29, and 43. Lines show means; shading shows one sample standard deviation. Only steps 0, 50, and 100 were evaluated.
+![Tiny Shakespeare validation loss by optimizer at steps 0, 50, and 100](figures/validation.png)
 
-![Partial OpenWebText baseline](figures/openwebtext_progress.png)
+We measured validation loss at steps 0, 50, and 100. Each line is the mean across the three seeds. The shaded band is one sample standard deviation.
 
-The second figure is one unfinished baseline; it is not a completed optimizer comparison.
+The simplest cache check calls `.item()`, so the CPU waits for the GPU at each decision. Grouping the checks reduces those waits, but the CPU still makes the final decision. We also tried letting the GPU choose between two updates it had already computed. On 12 matrices with a hit on every check, that version took 97.7 ms per optimizer step. Waiting for the decision and skipping the fresh solve took 28.5 ms. Both numbers are medians. [Benchmark results](results/speculative_ablation.json)
 
-## Generate the plots yourself
+![OpenWebText validation loss during the GramMuon baseline](figures/openwebtext_progress.png)
 
-Python 3.10 or newer is sufficient. No GPU or training framework is needed for plotting.
+The last point is at 334,233,600 tokens. We ran another 82 training steps before pausing. [Validation history](study/runs/gram_mixed/validation.json)
+
+## Limitations
+
+- Three seeds and 100 steps tell us about early training. On OpenWebText we have one partial baseline and no completed billion-token run. We can't yet say whether the optimizers converge to the same loss.
+- Forced cache hits and misses let us time each path. They tell us neither how often the cache hits during training nor how much wall time it saves. We haven't demonstrated a reliable end-to-end speedup. We timed individual stages with CUDA events. CUPTI failed to initialize on our driver, so we lack a full GPU activity trace. [Profiler status](results/profiler_status.json)
+- In the BF16 pilot we saw large errors in the Gram recurrence on square matrices. For the longer baseline we switched those recurrences to FP32 and used fused BF16 operations on rectangular matrices. The model still used BF16 autocast for the forward and backward passes and kept its master weights in FP32. We report the two sets of results separately because their precision differs.
+- To fit OpenWebText on the laptop, we took a repeatable sample of about 2 GB from the 9-billion-token source. We drew blocks of tokens and shuffled windows within each block. This differs from drawing every window independently across the full corpus. We also used a different validation split, so our run is only a partial reproduction of the paper's setup.
+
+## Rebuild the figures
+
+From the repository root, run these commands with Python 3.10 or newer. The plotting script only needs Matplotlib and the two CSVs in `plots/data/`. It runs on CPU and writes PNG, PDF, and editable SVG files to `plots/generated/`. GitHub Actions also makes these files available as a workflow artifact.
 
 ```sh
 python -m pip install -r plots/requirements.txt
 python plots/plot_report.py
 ```
 
-PNG, PDF, and editable SVG files are written to `plots/generated/`. The CSV inputs are frozen observations from the report. GitHub Actions also regenerates these plots and uploads them as a workflow artifact.
+## Run the pilot
 
-## Experiment environment
+We ran GPT-2 Small (12 layers, 12 heads, width 768) on Windows 11 with an i9-13900H and an RTX 4070 Laptop GPU (8,188 MiB). We used Python 3.13.7, PyTorch 2.7.1 with CUDA 11.8, and disabled TF32. Install a CUDA build of PyTorch for your GPU, then install the remaining packages with `python -m pip install -r requirements.txt`. The supervisor uses Windows APIs. Some trainer and checkpoint paths have fallbacks for other platforms, but we tested this setup on Windows. [Our environment](requirements-experiment-host.txt)
 
-The original local experiments used Windows 11, Python 3.13.7, PyTorch 2.7.1+cu118, an NVIDIA RTX 4070 Laptop GPU (8188 MiB), and an Intel Core i9-13900H. TF32 was disabled. The GPT-2 Small model has 124,337,664 parameters, 12 layers, 12 heads, and width 768.
-
-Use a CUDA-enabled PyTorch build appropriate to your GPU and platform before running GPU experiments. `requirements.txt` records the Python dependency versions; the exact original CUDA-local version is retained in `requirements-experiment-host.txt`. Plotting has its own lighter requirements file. Run commands from the repository root. The supervisor uses Windows APIs; individual trainers and checkpoint code contain platform-specific paths/fallbacks and are not claimed to be verified on every platform.
-
-## Implementation
-
-| File | Purpose |
-| --- | --- |
-| `optimizers.py` | Naive eager Muon, PolarExpress, GramNS, and residual-gated CacheMuon |
-| `stable_optim.py` | Fused recurrences, guarded mixed precision, grouped asynchronous gates |
-| `native_probe.py` | Two NVRTC-compiled CUDA kernels for residual reduction and decisions |
-| `benchmark.py`, `benchmark_systems.py` | Repeated orthogonalization and optimizer timing workloads |
-| `train.py`, `run_bf16_suite.py` | Matched short Tiny Shakespeare pilots |
-| `prepare_openwebtext.py`, `train_long.py` | Deterministic sampled data preparation and checkpointed longer training |
-| `checkpointing.py`, `select_checkpoint.py` | Two-slot SHA-256-verified recovery and best-validation selection |
-| `test_recovery.py`, `test_study_optim.py` | Recovery and optimizer correctness checks |
-
-The naive implementation retains the scalar `.item()` gate decision. The asynchronous implementation reduces host gate waits; it still has a final host decision. A speculative alternative computes both branches and was slower in the measured forced-hit workload.
-
-## Reproduce the pilot and timing experiments
-
-These commands run new GPU workloads and can take substantial time. The published observations are already included; running them is optional.
-
-Download Tiny Shakespeare separately (it is not bundled):
+To check the saved measurements without training, run `python audit.py`. To rerun the experiments, download Tiny Shakespeare with the first command below, then run each GPU job in order. Allow time for all 15 runs and leave the GPU free. Use a separate clone if you want to keep the results in `results/`, since the scripts overwrite those files.
 
 ```sh
-python -c "import urllib.request; from pathlib import Path; Path('data').mkdir(exist_ok=True); urllib.request.urlretrieve('https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt', 'data/input.txt')"
+python -c "from urllib.request import urlretrieve; urlretrieve('https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt', 'data/input.txt')"
 python validate.py
 python benchmark.py
 python run_bf16_suite.py
@@ -68,32 +53,25 @@ python diagnose_precision.py
 python benchmark_systems.py
 ```
 
-`benchmark.py` measures FP32 by default; `run_bf16_suite.py` includes BF16 timing and the 15 matched 100-step BF16 training cases. Run sequentially without concurrent GPU workloads. Re-running experiments overwrites corresponding result files; use a separate clone if you want to preserve this measurement snapshot. `python audit.py` checks the original pilot consistency using the retained CSV/JSON evidence without training.
+`benchmark.py` times orthogonalization in FP32 by default. `run_bf16_suite.py` runs the BF16 benchmark and the 15 training runs.
 
-## Longer study and recovery
+## Run the OpenWebText baseline
 
-The intended scope is four 1,000,079,360-token runs and two 100,007,936-token precision-sensitivity prefixes, context 1024 and effective batch 32. The local configuration uses microbatch 4 with eight accumulation passes.
+We planned four runs of 1,000,079,360 tokens and two shorter precision checks of 100,007,936 tokens. Each update used eight microbatches of four sequences, with 1,024 tokens per sequence. We kept the logs here. The original model and optimizer checkpoints and the sampled corpus were too large to include. The configs use relative paths and have different checkpoint identifiers from the originals, so a fresh clone starts at step zero. [Run plan](study/study_plan.json)
 
-The published checkout includes a `study/STOP` marker and paused policy. No training starts automatically. Model/optimizer checkpoints and the approximately 2 GB sampled corpus remain outside this repository. Published status/history files describe the original paused run; a clone cannot resume its weights. Configurations have portable relative paths and are templates for a separate fresh run, not identities compatible with the unpublished checkpoints.
+1. Run `python prepare_openwebtext.py --steps 30520` to download the sample. Check that the fingerprint in `data/openwebtext/data_manifest.json` matches `data_fingerprint` in the config you plan to use. The trainer checks this too.
+2. In `study/configs/gram_mixed.json`, set `run_dir` to a new directory such as `study/runs/gram_mixed_local`. The default directory holds our original logs.
+3. The checkout is paused. When you're ready to train, remove `study/STOP` and run `python train_long.py --config study/configs/gram_mixed.json`. To pause, put the STOP file back. To resume your own run, remove it and run the same command again.
 
-For a new study, first prepare data with `python prepare_openwebtext.py --steps 30520`, verify `data/openwebtext/data_manifest.json`, and check each configuration's data fingerprint. Preserve the archived histories in a separate clone or run directory. Intentionally remove `study/STOP` and set `paused_all_by_user` to `false` in `study/resource_policy.json` only when you choose to run training. Then an individual case can be launched with `python train_long.py --config study/configs/gram_mixed.json`; on Windows the sequential supervisor is `python supervise_study.py`. These are instructions for a new local run; publication did not resume the original study.
+The trainer alternates between two full checkpoints. On restart it checks their SHA-256 hashes and config and data identifiers, and falls back to the previous valid checkpoint if the newest is corrupt. It also saves the weights with the lowest validation loss for evaluation. Resuming training requires one of the full checkpoints. To inspect the available choices, run `python select_checkpoint.py --help`.
 
-Recovery uses two full checkpoints, separately retained best-validation weights, committed SHA-256 sidecars, corruption fallback, and configuration/data identity checks. `python select_checkpoint.py --help` shows explicit selection options. Full checkpoints are distinct from evaluation-only best weights.
+For the full sequence of runs on Windows, the supervisor also reads `study/resource_policy.json`. Set `paused_all_by_user` to `false`, remove the STOP file, and run `python supervise_study.py` to launch the cases in the study plan.
 
-## Interpreting the results
+## Code and sources
 
-- The original BF16 pilot exposed substantial square-Gram numerical error. The later guarded policy uses FP32 square Gram recurrences and fused BF16 rectangular work, while model forward/backward uses BF16 autocast with FP32 master weights. These experiments must not be pooled as one identical-precision reproduction.
-- The longer loader uses a deterministic disk-bounded block-shuffle sample across the public 9B-token OpenWebText source, not fully IID global windows or the paper's exact validation split.
-- Forced cache hits and misses measure controlled path costs. Their speed ratios are not observed training hit rates or end-to-end training speedups.
-- Three short-pilot seeds and one incomplete longer baseline do not establish convergence equivalence. GPU stage events do not constitute a complete CUPTI/Nsight activity trace.
-
-## Sources and attribution
-
-- [Muon, Jordan et al.](https://kellerjordan.github.io/posts/muon/)
-- [CacheMuon, Dev et al., arXiv:2606.16371v1](https://arxiv.org/html/2606.16371v1)
-- [Gram Newton-Schulz, Zhang et al.](https://dao-lab.ai/blog/2026/gram-newton-schulz/)
-- [The Polar Express, Amsel et al.](https://arxiv.org/abs/2505.16932)
-- [nanoGPT](https://github.com/karpathy/nanoGPT)
-- [OpenWebText token source](https://huggingface.co/datasets/alexkstern/owt-gpt2bpe-9B), pinned revision `83e92a4ee6b760eba605a1410b2b373fab89883a`
-
-See [THIRD_PARTY.md](THIRD_PARTY.md) and the retained nanoGPT MIT license. `publication_manifest.json` records source/published hashes and packaging adaptations. Private account operations, credentials, cloud addresses, source datasets, and multi-gigabyte checkpoints are excluded.
+- [Pilot optimizers](optimizers.py) and [long-run optimizers](stable_optim.py)
+- [CUDA residual check](native_probe.py) and [optimizer timings](benchmark_systems.py)
+- [Checkpoint recovery](checkpointing.py) and [checkpoint selection](select_checkpoint.py)
+- [Muon](https://kellerjordan.github.io/posts/muon/), [CacheMuon](https://arxiv.org/html/2606.16371v1), [Gram Newton-Schulz](https://dao-lab.ai/blog/2026/gram-newton-schulz/), and [The Polar Express](https://arxiv.org/abs/2505.16932)
+- [nanoGPT](https://github.com/karpathy/nanoGPT) and [model attribution](THIRD_PARTY.md)
+- [OpenWebText tokens](https://huggingface.co/datasets/alexkstern/owt-gpt2bpe-9B) and [the data revision we used](data/openwebtext_manifest.json)

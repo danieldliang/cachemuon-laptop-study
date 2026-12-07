@@ -1,7 +1,7 @@
-"""Regenerate the two figures in the humanized CacheMuon mid-term report.
+"""Plot the two CacheMuon mid-term report figures from the validation CSVs.
 
-Run: python plot_report.py
-Reads only the included CSV snapshots. No training, CUDA, or downloads.
+Run with python plot_report.py. The script works offline on a CPU and only
+reads recorded measurements. It does not start or resume training.
 """
 
 import argparse

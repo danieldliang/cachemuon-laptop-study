@@ -1,7 +1,8 @@
-"""Durable single-GPU study supervisor. It survives Codex app closure.
+"""Run the OpenWebText experiments one at a time on a Windows GPU.
 
-On OS restart, a registered logon task starts this file again. OS locks prevent
-duplicate supervisors/trainers. Committed checkpoints, not PID files, own state.
+On the study laptop, a logon task restarts the supervisor after a reboot.
+OS locks prevent duplicate supervisors and trainers. Training resumes from
+the last valid checkpoint.
 """
 import ctypes,hashlib,json,os,shutil,subprocess,sys,time,traceback
 from pathlib import Path
